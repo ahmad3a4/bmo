@@ -13,6 +13,47 @@ Do not reorder this list without re-running the golden-file corpus diff.
 import re
 
 
+# ── Arabic music commands ─────────────────────────────────────────────────
+# So "شغل أغنية لفيروز" works without the brain (offline, or while the main
+# model is rate limited). Matched on text with hamza forms and ى folded (so
+# patterns say علي, موسيقي), a one-for-one swap, so the song name is sliced
+# from the original text.
+_AR_FOLD = str.maketrans("أإآى", "اااي")
+_AR_SONG = r"(?:ال)?(?:اغنيه|اغنية|غنيه|غنية|اغاني|موسيقي|موسيقا|ميوزك)"
+_AR_PLAY = (r"^\W*(?:يا\s+)?(?:بيمو\W+)?(?:شغ+ل+|شغلي|شغللي|شغلنا|حطلي|حط|بدي\s+اسمع|سمعني|اسمعني)\s+"
+            r"(?:لي\s+|لنا\s+)?")
+_AR_NOT_MUSIC = re.compile(r"تلفزيون|تلفاز|شاشه|شاشة|كمبيوتر|بيسي|لابتوب|ضو|اضاءه|اضاءة|لمبه|لمبة|"
+                           r"انوار|مكيف|لعبه|لعبة|العاب|يوتيوب|نتفلكس")
+
+
+def _b_arabic_music(router, low, text):
+    t = text.strip().translate(_AR_FOLD)
+    if not re.search(r"[\u0621-\u064A]", t):
+        return None
+    # play: needs a music word or Spotify, or "شغل لـ<artist>", so "شغل التلفزيون" stays a TV command
+    m = (re.search(_AR_PLAY + r"(?:(?:علي|ع)\s*)?(?:سبوتيفاي|سبوتفاي)\s+(?:" + _AR_SONG + r"\s+)?(?:ل(?=\S{3}))?(.+?)\W*$", t)
+         or re.search(_AR_PLAY + _AR_SONG + r"\s+(?:ل(?=\S{3})|لـ)?(.+?)(?:\s+(?:علي|ع)\s*(?:سبوتيفاي|سبوتفاي))?\W*$", t)
+         or re.search(_AR_PLAY + r"(.+?)\s+(?:علي|ع)\s*(?:سبوتيفاي|سبوتفاي)\W*$", t)
+         or re.search(_AR_PLAY + r"ل(?=\S{3})(.+?)\W*$", t))
+    if m and not _AR_NOT_MUSIC.search(t):
+        return {"action": "play_spotify", "query": text.strip()[m.start(1):m.end(1)].strip()}
+    if re.search(_AR_PLAY + r"(?:(?:علي|ع)\s*)?(?:سبوتيفاي|سبوتفاي|" + _AR_SONG + r")\W*$", t):
+        return {"action": "resume_spotify"}
+    if re.search(r"^\W*(?:وقف|اوقف|طفي|سكر|بطل)\s+" + _AR_SONG + r"|^\W*(?:وقف|اوقف|طفي|سكر)\s+(?:ال)?سبوتيفاي", t):
+        return {"action": "pause_spotify"}
+    if re.search(r"^\W*(?:كمل|رجع)\s+" + _AR_SONG, t):
+        return {"action": "resume_spotify"}
+    if re.search(r"^\W*(?:" + _AR_SONG + r"\s+(?:الجايه|الجاية|التاليه|التالية|اللي\s+بعدها)|"
+                 r"غير\s+" + _AR_SONG + r"|نكست|اللي\s+بعدها)\W*$", t):
+        return {"action": "next_track"}
+    if re.search(r"^\W*(?:" + _AR_SONG + r"\s+(?:اللي\s+قبلها|السابقه|السابقة)|اللي\s+قبلها)\W*$", t):
+        return {"action": "previous_track"}
+    m = re.search(r"^\W*(?:خلي\s+|حط\s+)?(?:ال)?صوت\s+(?:علي\s+|ع\s*)?(\d{1,3})\W*$", t)
+    if m:
+        return {"action": "set_volume", "level": min(100, int(m.group(1)))}
+    return None
+
+
 def _b_self_coding_command(router, low, text):
     # ── Self Coding Command ───────────────────────────────────────────────
     m = re.search(r"\b(?:write|create|learn)(?: a)?(?: new)? skill (?:to|that) (.+)\b", low)
@@ -47,7 +88,9 @@ def _b_ambient(router, low, text):
     # ── Ambient / Relax Mode ─────────────────────────────────────────────
     if re.search(r"\b(stop|exit|close|quit|turn off|end) (relax|ambient|lo-fi|study|chill)", low):
         return {"action": "stop_ambient"}
-    if re.search(r"\b(relax|ambient|lo-fi|study|chill)", low):
+    # Needs a verb or "mode": "I'm studying for finals" is not a request.
+    if (re.search(r"\b(?:start|play|put on|turn on|enable|open)\b.{0,15}\b(?:relax|ambient|lo-?fi|study|chill)", low)
+            or re.search(r"\b(?:relax|ambient|lo-?fi|study|chill)(?:ing)? (?:mode|music)\b", low)):
         return {"action": "start_ambient"}
     return None
 
@@ -100,7 +143,10 @@ def _b_pc_control(router, low, text):
 
 def _b_system_shutdown(router, low, text):
     # ── System Shutdown ──────────────────────────────────────────────────
-    if re.search(r"\b(shut down|turn off|power off)( the system| bmo| yourself)?\b", low) and "light" not in low and "tv" not in low:
+    # Whole sentence only: "turn off the music" used to power the Pi off.
+    if (re.search(r"^\W*(?:bmo\W+)?(?:please\s+)?(?:shut down|turn off|power off)"
+                  r"(?: the system| bmo| yourself)?(?:\s+please)?\W*$", low)
+            or re.search(r"\b(?:shut|turn|power) yourself (?:down|off)\b", low)):
         return {"action": "shutdown_system"}
     return None
 
@@ -108,7 +154,9 @@ def _b_system_shutdown(router, low, text):
 def _b_time_date(router, low, text):
     # Time / Date (requires question context to avoid matching 'game time' etc.)
     if re.search(r"\bwhat time\b|\bwhat'?s the time\b|\btime is it\b", low): return {"action": "get_time"}
-    if re.search(r"\b(date|what is today|what day is it)\b", low): return {"action": "get_date"}
+    # Not bare "date": "I have a date tonight" is not a question.
+    if re.search(r"\bwhat(?:'s| is) (?:the |today'?s )?date\b|\btoday'?s date\b|"
+                 r"\bwhat is today\b|\bwhat day is (?:it|today)\b", low): return {"action": "get_date"}
     return None
 
 
@@ -130,15 +178,20 @@ def _b_spotify(router, low, text):
         return {"action": "resume_spotify"}
     if re.search(r"\b(play|start) (music|spotify)\b", low) and "tv" not in low:
         return {"action": "resume_spotify"}
-    if "next" in low or "skip" in low: return {"action": "next_track"}
-    if "previous" in low or "go back" in low: return {"action": "previous_track"}
+    # "next" / "skip" only next to a song word or alone: "an exam next week" is not a command.
+    if (re.search(r"\b(?:next|skip)\s+(?:the\s+|this\s+)?(?:song|track)\b", low)
+            or re.search(r"^\W*(?:bmo\W+)?(?:next|skip)(?:\s+(?:it|this|one|please))?\W*$", low)):
+        return {"action": "next_track"}
+    if (re.search(r"\bprevious\s+(?:song|track)\b|\bgo back a song\b", low)
+            or re.search(r"^\W*previous\W*$", low)):
+        return {"action": "previous_track"}
     if "what is playing" in low or "current track" in low: return {"action": "current_track"}
     return None
 
 
 def _b_volume_generic(router, low, text):
     # Volume (Highly tolerant for STT errors)
-    m = re.search(r"(?:volume|sound|loud|turn it up|turn up|turn it down|turn down|speed|falling).{0,15}\b(\d{1,3})\b", low)
+    m = re.search(r"(?:volume|turn it up|turn up|turn it down|turn down)\b.{0,15}\b(\d{1,3})\b", low)
     if m: return {"action": "set_volume", "level": int(m.group(1))}
     return None
 
@@ -194,11 +247,12 @@ def _b_memes_media(router, low, text):
     # Topical meme: "show me a meme about cats" / "cat meme"
     m = re.search(r"(?:show (?:me )?(?:a )?)?(?:meme|memes?) (?:about|on|of) ([\w\s]+)", low)
     if m: return {"action": "show_meme", "topic": m.group(1).strip()}
-    m = re.search(r"([\w\s]+?) memes?", low)
-    if m and m.group(1).strip() not in ("a", "random", "funny", "show", "show me"):
+    m = re.search(r"^\W*(?:show (?:me )?)?(?:some |a )?(\w+(?: \w+)?) memes?\W*$", low)
+    if m and m.group(1).strip() not in ("a", "random", "funny", "show", "show me", "some"):
         return {"action": "show_meme", "topic": m.group(1).strip()}
-    if re.search(r"show (?:me )?(?:a )?meme", low): return {"action": "show_meme"}
-    if re.search(r"(?:random |funny )?meme", low):   return {"action": "show_meme"}
+    if re.search(r"\b(?:show|give|send|find) (?:me )?(?:a |some )?(?:random |funny )?memes?\b", low):
+        return {"action": "show_meme"}
+    if re.search(r"^\W*(?:a )?(?:random |funny )?memes?\W*$", low): return {"action": "show_meme"}
     if re.search(r"show (?:me )?(?:a )?picture", low): return {"action": "show_picture"}
     if re.search(r"show (?:me )?(?:a )?(?:random )?(?:image|photo|pic)", low): return {"action": "show_picture"}
     if re.search(r"close (?:the )?(?:image|picture|meme|display)", low): return {"action": "clear_display"}
@@ -219,11 +273,14 @@ def _b_timers(router, low, text):
 
 def _b_instagram(router, low, text):
     # ── Instagram ────────────────────────────────────────────────────────
-    if re.search(r"\b(?:post|publish|share|add|create|make|do|generate)\b.{0,20}\b(?:story|stories)\b", low):
+    # The verb must come right before "story": "do you know any stories?" is chat.
+    if re.search(r"\b(?:post|publish|share|add|create|make|generate)\s+(?:(?:a|an|my|new|instagram|insta)\s+){0,3}"
+                 r"(?:story|stories)\b", low):
         m = re.search(r"(?:about|on|of) ([\w\s]+?)(?:\.|$)", low)
         theme = m.group(1).strip() if m else ""
         return {"action": "ig_story", "theme": theme}
-    if re.search(r"\b(?:post|publish|share|add|create|make|do|generate)\b.{0,20}\b(?:instagram|insta|post)\b", low):
+    if (re.search(r"\b(?:post|publish|share|create|make|generate)\s+(?:(?:a|an|new|instagram|insta)\s+){0,3}post\b", low)
+            or re.search(r"\bpost (?:something )?(?:on|to) (?:instagram|insta)\b", low)):
         m = re.search(r"(?:about|on|of) ([\w\s]+?)(?:\.|$)", low)
         theme = m.group(1).strip() if m else ""
         return {"action": "ig_post", "theme": theme}
@@ -253,7 +310,11 @@ def _b_notes(router, low, text):
     m = re.search(r"\b(?:find|search)(?: a)? note (?:about|with|containing) ([\w\s]+)", low)
     if m: return {"action": "note_find", "keyword": m.group(1).strip()}
     # Add note: "remember that..." / "note that..." / "add a note..."
-    m = re.search(r"\b(?:remember|note|add a note|write down|save)(?: a note)?(?: that| to)? (.+)", low)
+    # At the start of the sentence, or "note that ...": "I don't remember
+    # the movie" is not a note.
+    m = (re.search(r"^\W*(?:bmo\W+)?(?:please\s+)?(?:remember|note|write down|save a note|add a note)"
+                   r"(?: that| to| saying)? (.+)", low)
+         or re.search(r"\b(?:add a note|make a note|take a note)(?: that| to| saying)? (.+)", low))
     if m: return {"action": "note_add", "text": m.group(1).strip()}
     return None
 
@@ -289,7 +350,8 @@ def _b_vision(router, low, text):
 
 def _b_bored(router, low, text):
     # ── Bored Activity ───────────────────────────────────────────────────
-    if re.search(r"\b(?:i.?m bored|what (?:should|can) i do|give me (?:something|an activity)|suggest (?:something|an activity)|bored)", low):
+    if re.search(r"\bi.?m (?:so |really )?bored\W*$|^\W*what (?:should|can) i do\W*$|"
+                 r"\bgive me (?:something to do|an activity)\b|\bsuggest (?:something to do|an activity)\b", low):
         return {"action": "bored_activity"}
     return None
 
@@ -298,7 +360,9 @@ def _b_fun_web(router, low, text):
     # Fun / Web
     if "tell me a joke" in low: return {"action": "get_joke"}
     if "tell me a fact" in low: return {"action": "get_fact"}
-    if "news" in low: return {"action": "get_news"}
+    if re.search(r"\b(?:what'?s|what is|tell me|read|give me|any|latest|today'?s) (?:the )?news\b|"
+                 r"\bnews (?:today|headlines)\b|^\W*(?:the )?news\W*$", low):
+        return {"action": "get_news"}
     if "system status" in low: return {"action": "system_status"}
     if re.search(r"(?:brain|ai|groq|ollama) status", low): return {"action": "brain_status"}
     if re.search(r"(?:which|what) (?:ai|model|brain)", low): return {"action": "brain_status"}
@@ -313,7 +377,7 @@ def _b_fun_web(router, low, text):
 
 def _b_games_second(router, low, text):
     # ── Games ────────────────────────────────────────────────────────────
-    if re.search(r"(?:let.?s|wanna|want to|open|start|launch|play)\b.{0,15}\b(game|games|play|retroarch|arcade)", low):
+    if re.search(r"(?:let.?s|wanna|want to|open|start|launch|play)\b.{0,15}\b(games?|retroarch|arcade)\b", low):
         return {"action": "launch_games"}
     if re.search(r"\b(game mode|gaming mode|game time)\b", low):
         return {"action": "launch_games"}
@@ -322,6 +386,7 @@ def _b_games_second(router, low, text):
 
 # Order is load-bearing — do not reorder without re-running the golden-file diff.
 INTENT_REGISTRY = [
+    ("arabic_music",          _b_arabic_music),   # Arabic text only: can't shadow English entries
     ("self_coding_command",   _b_self_coding_command),
     ("dynamic_skills",        _b_dynamic_skills),
     ("games_first",           _b_games_first),

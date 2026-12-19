@@ -1,6 +1,9 @@
 import os, subprocess, math, ast, operator
 import requests
-from duckduckgo_search import DDGS
+try:
+    from ddgs import DDGS                 # the maintained package
+except ImportError:
+    from duckduckgo_search import DDGS    # its old name; its results are much worse
 
 try:
     import feedparser
@@ -34,22 +37,29 @@ def get_weather(location):
 
 
 # ─── Web Search ──────────────────────────────────────────────────────────────
-def web_search(query, max_results=3):
-    """DuckDuckGo search — returns concatenated snippets for LLM to summarise."""
+def web_search(query, max_results=3, news=False):
+    """Web search; returns joined snippets for the brain to sum up. With news=True,
+    dated news articles come first (fresher than web pages), then web results.
+    Safe search stays on: a misheard query ("جراندرد ايش سكس") otherwise finds porn."""
+    parts = []
     try:
-        with DDGS() as ddgs:
-            results = list(ddgs.text(query, region="wt-wt",
-                                     safesearch="off", max_results=max_results))
-        if not results:
-            return "No results found."
-        parts = []
-        for r in results:
-            title = r.get("title", "")
-            body  = r.get("body", "")[:300]
-            parts.append(f"{title}: {body}")
-        return " | ".join(parts)
+        ddgs = DDGS()
     except Exception as e:
         return f"Web search unavailable: {e}"
+    if news:
+        try:
+            for r in ddgs.news(query, safesearch="moderate", max_results=4) or []:
+                date = (r.get("date") or "")[:10]
+                parts.append(f"[{date}] {r.get('title', '')}: {(r.get('body') or '')[:250]}")
+        except Exception:
+            pass
+    try:
+        for r in ddgs.text(query, safesearch="moderate", max_results=max_results) or []:
+            parts.append(f"{r.get('title', '')}: {(r.get('body') or '')[:300]}")
+    except Exception as e:
+        if not parts and "No results" not in str(e):
+            return f"Web search unavailable: {e}"
+    return " | ".join(parts) if parts else "No results found."
 
 
 # ─── News ────────────────────────────────────────────────────────────────────

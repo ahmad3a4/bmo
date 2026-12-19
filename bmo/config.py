@@ -24,10 +24,13 @@ _DEFAULTS = {
     "voice_model":        "en_GB-alan-medium",
     "ollama_model":       "llama3.2:3b",
     "whisper_model":      "tiny.en",
+    "local_whisper_model": "",        # Pi-side Whisper when Groq rests; "" = tiny.en for English, small for Arabic
+    "stt_local_preload":   True,      # load it at startup (about 30 s, 500 MB) so it's ready
     "input_device":       None,
     "instagram_username":    "",
     "instagram_password":    "",
     "instagram_post_enabled":  True,
+    "instagram_announce":      True,   # say "I replied to … on Instagram!" etc. out loud, unprompted
     "instagram_story_enabled": True,
     "instagram_replies_enabled": True,
     "instagram_reply_interval_minutes": 30,
@@ -45,7 +48,7 @@ _DEFAULTS = {
     "sound_effects":      True,
     "spotify_client_id":  "",
     "spotify_client_secret": "",
-    "spotify_redirect_uri": "http://localhost:8888/callback",
+    "spotify_redirect_uri": "http://127.0.0.1:8888/callback",
     "home_assistant_url": "",
     "home_assistant_token": "",
     "news_count":         5,
@@ -68,10 +71,24 @@ _DEFAULTS = {
     "semantic_embed_model":      "all-minilm",
     "semantic_recall_threshold": 0.35,
     "vision_model":              "qwen/qwen3.8-27b",
+    "llm_fallbacks":             [],     # brains to try after the main Groq model (see README)
+    "provider_keys":             {},     # API keys per provider: gemini, mistral, openrouter, …
+    "mcp_servers":               {},     # MCP servers whose tools BMO can use (see README)
+    "mcp_max_result_chars":      3000,   # longest tool output passed to the brain
+    "brain_tools":               True,   # the brain picks skills itself; False = old phrase table only
     "no_speech_timeout":         3.5,
     "fish_audio_api_key":        "",
     "fish_audio_voice":          "33c6142c55624bd2a60957e7cef89286",  # "بيمو" on fish.audio
     "fish_audio_model":          "s2.1-pro",
+    "fish_audio_enabled":        True,  # false = skip Fish (key kept); Arabic uses the voices after it
+    "arabic_brain_tashkeel":     True,  # dialect vowel marks for spoken Arabic; false = Piper guesses them (formal)
+    "arabic_tashkeel_model":     "",    # "" = the chat brain marks its own replies (sounded best); or e.g. "qwen/qwen3.8-27b" adds them in a second step
+    "arabic_dialect":            "saudi",  # "saudi" or "amman" (Jordanian, urban Ammani)
+    # Words speech recognition should expect: names and terms it otherwise mishears.
+    "stt_prompt":                "بيمو، BMO، سبوتيفاي، فيروز، أم كلثوم، عمرو دياب، يوتيوب، نتفلكس، انستقرام، جوجل، جي تي اي 6",
+    "arabic_voice_model":        "",   # offline Arabic backup voice, e.g. "ar_SA-bmo-medium" (voice_training/arabic/)
+    "pc_tts_url":                "",   # e.g. http://192.168.100.148:3030 (s2.cpp server on your PC)
+    "pc_tts_reference":          "data/fish_voice_ref/bemo_sample_0.mp3",  # + .txt with its words
     "life_enabled":              True,
     "life_quiet_start":          "23:00",
     "life_quiet_end":            "08:00",

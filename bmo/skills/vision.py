@@ -51,15 +51,23 @@ class VisionSkill:
             print("[VISION] rpicam-still not found — vision skill disabled. "
                   "Install libcamera-apps / rpicam-apps.", flush=True)
 
-    def describe(self, question=""):
+    @staticmethod
+    def _in_language(prompt, arabic, dialect):
+        if not arabic:
+            return prompt
+        who = "Jordanian (urban Amman)" if dialect == "amman" else "Saudi"
+        return prompt + (f" Reply only in natural everyday {who} Arabic dialect, in Arabic script, "
+                         "the way friends talk, not formal فصحى.")
+
+    def describe(self, question="", arabic=False, dialect=None):
         return self._capture_and_ask(
-            BMO_VISION_PROMPT, question.strip() or "Describe what you see.",
+            self._in_language(BMO_VISION_PROMPT, arabic, dialect), question.strip() or "Describe what you see.",
             fallback="I tried to look but my brain couldn't process it. Try again?",
         )
 
-    def roast(self):
+    def roast(self, arabic=False, dialect=None):
         return self._capture_and_ask(
-            BMO_ROAST_PROMPT, "Roast me, BMO!",
+            self._in_language(BMO_ROAST_PROMPT, arabic, dialect), "Roast me, BMO!",
             fallback="Whoa, give me a sec — my roast circuits need to recharge! Try me again in a bit.",
         )
 

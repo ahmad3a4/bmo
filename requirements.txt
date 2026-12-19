@@ -29,7 +29,13 @@ webrtcvad>=2.0.10
 
 # Skills
 requests>=2.31.0
-duckduckgo-search>=6.0.0
+ddgs>=9.0
+mcp>=2.0
+google-auth-oauthlib>=1.2
+zeroconf>=0.130
+pychromecast>=14.0
+python-kasa>=0.10
+faster-whisper>=1.0
 feedparser>=6.0.10
 psutil>=5.9.0
 
@@ -65,3 +71,7 @@ resemblyzer>=0.1.1
 # Face recognition (face ID) — headless + contrib for cv2.face's LBPH
 # recognizer; prebuilt aarch64 wheel, no dlib/face_recognition compile needed.
 opencv-contrib-python-headless>=4.10.0
+
+# Arabic on BMO's screen (joined letters, right-to-left order)
+arabic-reshaper>=3.0
+python-bidi>=0.4

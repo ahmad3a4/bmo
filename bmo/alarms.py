@@ -29,6 +29,14 @@ def _save(path, data):
         json.dump(data, f, indent=2)
 
 
+
+def to_12h(hhmm):
+    """'19:05' -> '7:05 PM' for speaking (alarms are stored as 24-hour 'HH:MM')."""
+    try:
+        return datetime.datetime.strptime(hhmm, "%H:%M").strftime("%I:%M %p").lstrip("0")
+    except ValueError:
+        return hhmm
+
 class AlarmManager:
     """
     Alarms  — fire daily at a fixed HH:MM time.
@@ -56,14 +64,14 @@ class AlarmManager:
         alarms = [a for a in alarms if a.get("label") != label]
         alarms.append({"time": time_str, "label": label, "fired_today": False})
         _save(ALARM_FILE, alarms)
-        return f"Alarm set for {time_str} labelled {label}."
+        return f"Alarm set for {to_12h(time_str)} labelled {label}."
 
     def list_alarms(self):
         alarms = _load(ALARM_FILE)
         if not alarms:
             return "No alarms set."
         return "Alarms: " + ", ".join(
-            f"{a['label']} at {a['time']}" for a in alarms
+            f"{a['label']} at {to_12h(a['time'])}" for a in alarms
         ) + "."
 
     def cancel_alarm(self, label):

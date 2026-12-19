@@ -16,7 +16,7 @@ with open(cfg_path) as f:
 
 cid = cfg.get("spotify_client_id", "")
 cs  = cfg.get("spotify_client_secret", "")
-ru  = cfg.get("spotify_redirect_uri", "http://localhost:8888/callback")
+ru  = cfg.get("spotify_redirect_uri", "http://127.0.0.1:8888/callback")
 
 if not cid or not cs:
     print("ERROR: Add your spotify_client_id and spotify_client_secret to config.json first.")
@@ -34,4 +34,4 @@ try:
     print("You can now run: python aria.py")
 except Exception as e:
     print(f"Error: {e}")
-    print("Make sure your redirect URI is set to http://localhost:8888/callback in the Spotify dashboard.")
+    print("Make sure your redirect URI is set to http://127.0.0.1:8888/callback in the Spotify dashboard.")

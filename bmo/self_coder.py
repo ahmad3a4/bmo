@@ -61,11 +61,10 @@ def execute(action_data, text_spoken):
     result = random.choice(["heads", "tails"])
     return f"I flipped a coin and it landed on {result}!"
 """
-        # Override history to act strictly as a code generator
-        self.groq.history = [{"role": "system", "content": sys_prompt}]
-
         print(f"[SELF-CODER] Generating code for: {prompt}", flush=True)
-        code = self.groq.ask(prompt)
+        # A one-off request with room for real code (chat replies are capped).
+        code = self.groq.complete([{"role": "system", "content": sys_prompt},
+                                   {"role": "user", "content": prompt}], max_tokens=4096)
 
         if not code:
             return "My brain failed to generate the code. Sorry."

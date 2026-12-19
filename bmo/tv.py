@@ -418,9 +418,62 @@ class ADBController:
         except Exception:
             return False
 
+    def _rediscover(self) -> bool:
+        """The router gave the TV a new address: find it again by its mDNS
+        announcement (Android TVs announce _adb._tcp and _androidtvremote2._tcp),
+        and remember the new address in config.json."""
+        try:
+            from zeroconf import Zeroconf, ServiceBrowser
+        except ImportError:
+            return False
+        found = set()
+
+        class _L:
+            def add_service(self, zc, t, n):
+                info = zc.get_service_info(t, n, 2000)
+                for a in (info.addresses if info else []):
+                    found.add(socket.inet_ntoa(a))
+
+            def update_service(self, *a):
+                pass
+
+            def remove_service(self, *a):
+                pass
+
+        zc = Zeroconf()
+        try:
+            ServiceBrowser(zc, ["_adb._tcp.local.", "_androidtvremote2._tcp.local."], _L())
+            time.sleep(4)
+        finally:
+            zc.close()
+        for ip in sorted(found - {self.ip}):
+            try:
+                with socket.create_connection((ip, self.port), timeout=2):
+                    pass
+            except OSError:
+                continue
+            print(f"[ADB] TV moved from {self.ip} to {ip}; saving it in config.json.", flush=True)
+            self.ip, self.target = ip, f"{ip}:{self.port}"
+            try:
+                from bmo.paths import CONFIG_PATH
+                with open(CONFIG_PATH) as f:
+                    cfg = json.load(f)
+                cfg["adb_tv_ip"] = ip
+                with open(CONFIG_PATH + ".tmp", "w") as f:
+                    json.dump(cfg, f, indent=2, ensure_ascii=False)
+                os.replace(CONFIG_PATH + ".tmp", CONFIG_PATH)
+            except Exception as e:
+                print(f"[ADB] Couldn't save the new TV address: {e}", flush=True)
+            return True
+        return False
+
     def _connect(self) -> bool:
         """Connect (or reconnect) to the TV over ADB. Thread-safe."""
         if not self.available:
+            return False
+        if not self._is_reachable() and not self._rediscover():
+            print(f"[ADB] TV not answering at {self.target} (off, or on another network).", flush=True)
+            self.connected = False
             return False
         with self._lock:
             try:
@@ -430,12 +483,28 @@ class ADBController:
                     capture_output=True, text=True, timeout=10
                 )
                 out = (r.stdout + r.stderr).strip()
-                if "connected" in out.lower():
+                if "connected" in out.lower() and "authenticate" not in out.lower():
+                    # "connected" also comes back while the TV still waits for "Allow";
+                    # commands then fail but used to be reported as done.
+                    state = subprocess.run(["adb", "-s", self.target, "get-state"],
+                                           capture_output=True, text=True, timeout=5)
+                    if "unauthorized" in (state.stdout + state.stderr).lower():
+                        if not getattr(self, "needs_allow", False):
+                            print("[ADB] The TV is asking to allow this Pi: press Allow on the TV "
+                                  "(tick 'Always allow').", flush=True)
+                        self.needs_allow = True
+                        self.connected = False
+                        return False
+                    self.needs_allow = False
                     if not self.connected:
                         print(f"[ADB] ✓ Connected to {self.target}", flush=True)
                     self.connected = True
                     return True
                 print(f"[ADB] Connect response: {out}", flush=True)
+                if "authenticate" in out.lower() or "unauthorized" in out.lower():
+                    self.needs_allow = True
+                    print("[ADB] The TV is asking to allow this Pi: press Allow on the TV "
+                          "(tick 'Always allow').", flush=True)
                 self.connected = False
                 return False
             except subprocess.TimeoutExpired:
@@ -487,6 +556,9 @@ class ADBController:
         if not self.available:
             return "ADB not installed. Run: sudo apt install adb"
         if not self._ensure_connected():
+            if getattr(self, "needs_allow", False):
+                return ("The TV hasn't allowed BMO yet: press Allow on the TV screen "
+                        "(tick 'Always allow'), then try again.")
             if action == "off":
                 return "TV is unreachable — it may already be off."
             if action == "on":

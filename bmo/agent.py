@@ -8,7 +8,7 @@ Usage:
   python aria.py --headless   # no GUI (Raspberry Pi without screen)
   python aria.py --test       # self-test and exit
 """
-import os, sys, re, json, wave, time, threading, traceback, argparse, subprocess, glob, shutil
+import os, sys, re, json, random, wave, time, threading, traceback, argparse, subprocess, glob, shutil
 import sounddevice as sd
 import numpy as np
 try:
@@ -19,9 +19,13 @@ except ImportError:
     HAS_OWW = False
     print("[OWW] openwakeword not installed — PTT mode only (press Enter).", flush=True)
 
-from bmo.brain  import (STT, OllamaAI, BMOBrain, ARIAVoice, GroqVoice, FishVoice, BilingualVoice,
+from bmo.brain  import turn_prompt, Diacritizer, strip_speech_tags
+from bmo.arabic_speech import arabic_result, SELFIE_LINES
+from bmo.brain  import (STT, OllamaAI, BMOBrain, ARIAVoice, GroqVoice, FishVoice, LocalS2Voice, BilingualVoice,
                         ARABIC_REPLY_RULE, is_arabic_text, is_whisper_phantom)
 from bmo.skills import SkillsRouter
+from bmo.skills.tools import build_tools, to_action, match_fast, STOP_TALKING, CONFIRM, YES, NO
+from bmo.mcp_client import MCPHub
 from bmo.alarms import AlarmManager
 from bmo.journal import JournalManager, CHECKIN_QUESTIONS
 from bmo.semantic_memory import SemanticMemory
@@ -31,6 +35,35 @@ from bmo.life import LifeEngine
 from bmo.vad import Endpointer
 from bmo.config import load_config
 from bmo.paths import PROJECT_ROOT, VOICES_DIR, WAKEWORD_DIR, FACES_DIR
+
+try:
+    import arabic_reshaper
+    from bidi import get_display
+    HAS_RTL = True
+except ImportError:
+    HAS_RTL = False
+
+_ARABIC_CHARS = re.compile(r"[\u0600-\u06FF\u0750-\u077F\uFB50-\uFDFF\uFE70-\uFEFF]")
+
+
+def rtl_for_tk(text, measure, width):
+    """Tk draws text left to right with unjoined letters, so Arabic came out
+    backwards. Join the letters (reshape) and put each line in display order
+    (bidi). Lines are broken here, in reading order, so a long sentence starts
+    on the top line instead of Tk wrapping the reversed text."""
+    if not (HAS_RTL and _ARABIC_CHARS.search(text or "")):
+        return text
+    lines, cur = [], ""
+    for word in text.split():
+        trial = f"{cur} {word}".strip()
+        if cur and measure(arabic_reshaper.reshape(trial)) > width:
+            lines.append(cur)
+            cur = word
+        else:
+            cur = trial
+    if cur:
+        lines.append(cur)
+    return "\n".join(get_display(arabic_reshaper.reshape(line)) for line in lines)
 
 # ─── BMO Extended Modules (graceful fallback if missing) ────────────────────
 try:
@@ -110,14 +143,23 @@ def best_sr(dev):
     return 44100
 
 def _build_arabic_voice():
-    """Fish Audio BMO voice -> Groq Orpheus Saudi -> local Piper, each falling back to the next."""
+    """Your PC (s2.cpp) -> Fish Audio -> [Groq Orpheus Saudi] -> local Piper, each falling back to the next."""
+    # BMO's own trained Arabic Piper voice (voice_training/arabic/) is the offline
+    # backup: same character as the Fish voice, just less clear. With it, Orpheus
+    # (a different speaker) is skipped.
+    own = CFG.get("arabic_voice_model", "")
+    has_own = bool(own) and os.path.isfile(os.path.join(VOICES_DIR, f"{own}.onnx"))
+    if own and not has_own:
+        print(f"[TTS] arabic_voice_model {own!r} not in voices/ yet — using kareem as the offline voice.", flush=True)
     voice = piper = ARIAVoice(
-        voice_model=CFG.get("arabic_fallback_voice_model", "ar_JO-kareem-low"),
+        voice_model=own if has_own else CFG.get("arabic_fallback_voice_model", "ar_JO-kareem-low"),
         robotic_fx=False,           # Robotic FX garbles Arabic phonemes
         voices_dir=VOICES_DIR,
     )
+    if has_own:
+        print(f"[TTS] Offline Arabic voice: BMO's own Piper voice ({own}).", flush=True)
     groq_key = CFG.get("groq_api_key", "")
-    if groq_key:
+    if groq_key and not has_own:
         voice = GroqVoice(
             groq_key,
             model=CFG.get("arabic_tts_model", "canopylabs/orpheus-arabic-saudi"),
@@ -125,7 +167,8 @@ def _build_arabic_voice():
             fallback=voice,
             aplay_device=piper._aplay_dev,  # same real output device Piper found
         )
-    fish_key = CFG.get("fish_audio_api_key", "")
+    # fish_audio_enabled: false keeps the key but skips Fish (e.g. to hear BMO's own voice alone).
+    fish_key = CFG.get("fish_audio_api_key", "") if CFG.get("fish_audio_enabled", True) else ""
     if fish_key:
         voice = FishVoice(
             fish_key,
@@ -134,7 +177,17 @@ def _build_arabic_voice():
             fallback=voice,
             aplay_device=piper._aplay_dev,
         )
-    if not (groq_key or fish_key):
+    # Same voice on your own PC (s2.cpp), unlimited; Fish cloud covers for it when the PC is off.
+    pc_url = CFG.get("pc_tts_url", "")
+    ref = CFG.get("pc_tts_reference", "")
+    ref = ref if os.path.isabs(ref) else os.path.join(PROJECT_ROOT, ref)
+    if pc_url and os.path.isfile(ref):
+        txt = os.path.splitext(ref)[0] + ".txt"
+        ref_text = open(txt, encoding="utf-8").read().strip() if os.path.isfile(txt) else ""
+        voice = LocalS2Voice(pc_url, ref, ref_text, fallback=voice, aplay_device=piper._aplay_dev)
+    elif pc_url:
+        print(f"[TTS] pc_tts_url is set but the reference clip {ref} is missing.", flush=True)
+    if not (groq_key or fish_key or pc_url):
         print("[TTS] No Fish Audio or Groq key — using local Arabic Piper voice only.", flush=True)
     return voice
 
@@ -195,9 +248,11 @@ class SoundFX:
         path = self._paths.get(name)
         if path and os.path.exists(path):
             try:
-                subprocess.Popen(["aplay", "-q", path],
-                                  stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL)
+                p = subprocess.Popen(["aplay", "-q", path],
+                                     stdout=subprocess.DEVNULL,
+                                     stderr=subprocess.DEVNULL)
+                # Reap it when it ends; a forgotten Popen logs "subprocess is still running".
+                threading.Thread(target=p.wait, daemon=True).start()
             except Exception:
                 pass
 
@@ -229,6 +284,7 @@ PRIVILEGED_ACTIONS = {
     "pc_mute", "pc_youtube", "pc_spotify", "pc_launch_app", "pc_close_app",
     "pc_set_volume", "pc_top_processes", "pc_screenshot", "pc_read_clipboard",
     "pc_playtime", "pc_gpu_temp",                         # remote PC control
+    "mcp_call",                                           # MCP servers: the owner's accounts
     "ig_post", "ig_story",                                # Instagram posting
 }
 
@@ -266,13 +322,33 @@ class ARIAAgent:
             # Measured on 25 real Saudi speakers: 38.6% word errors vs 43.3% for turbo,
             # and no slower on English (0.42 s vs 0.48 s median).
             groq_model=("whisper-large-v3" if self._language in ("arabic", "auto") else "whisper-large-v3-turbo"),
+            prompt=CFG.get("stt_prompt", ""),
+            local_model=CFG.get("local_whisper_model") or None,
+            preload=CFG.get("stt_local_preload", True),
         )
         self.ai    = BMOBrain(CFG)           # Groq-first, Ollama fallback
+        # Fish S2 speaks Arabic: it acts out voice directions and reads plain dialect
+        # well, so the brain writes expressively and without vowel marks.
+        self._fish_arabic = bool(CFG.get("fish_audio_api_key") and CFG.get("fish_audio_enabled", True)
+                                 and self._language in ("arabic", "auto"))
+        # Dialect vowel marks for spoken Arabic, by a second small model (see Diacritizer).
+        tk_model = CFG.get("arabic_tashkeel_model", "")
+        self.diacritizer = (Diacritizer(CFG["groq_api_key"], tk_model, CFG.get("arabic_dialect", "saudi"))
+                            if (self._language in ("arabic", "auto") and CFG.get("arabic_brain_tashkeel", True)
+                                and tk_model and CFG.get("groq_api_key")) else None)
 
         self.skills = SkillsRouter(CFG, self.enqueue,
                                    ai_summarise=self.ai.summarise)
+        # MCP servers from config.json: their tools join the brain's own.
+        self.mcp = MCPHub(CFG.get("mcp_servers"), CFG.get("mcp_max_result_chars", 3000))
+        self.skills.mcp = self.mcp if self.mcp.enabled else None
         self.skills.set_brain(self.ai)   # expose brain for "brain status" command
         self.alarms = AlarmManager(speak_cb=self.enqueue)
+        self.skills.set_alarms(self.alarms)
+        # A risky action waiting for "yes" ({"act", "until", "text"}), and a
+        # power-off to do once BMO has said goodbye.
+        self._pending_confirm = None
+        self._poweroff_after  = False
 
         # ── Speaker recognition ─────────────────────────────────────────────
         self.voiceid = VoiceIDManager(
@@ -320,7 +396,7 @@ class ARIAAgent:
         self.instagram = None
         if HAS_INSTAGRAM:
             try:
-                self.instagram = InstagramScheduler(CFG, speak_cb=self.enqueue)
+                self.instagram = InstagramScheduler(CFG, speak_cb=self.enqueue if CFG.get("instagram_announce", True) else None)
                 self.skills.set_instagram(self.instagram)
                 print("[BMO] Instagram scheduler active.", flush=True)
             except Exception as e:
@@ -328,6 +404,13 @@ class ARIAAgent:
 
         if self._language == "arabic":
             self.voice = _build_arabic_voice()
+            # Selfie countdown in Arabic, pre-rendered by BMO's own Piper voice (the
+            # last voice in the chain) so the numbers land exactly with the screen.
+            piper_ar = self.voice
+            while getattr(piper_ar, "fallback", None) is not None:
+                piper_ar = piper_ar.fallback
+            intro, numbers = SELFIE_LINES.get(CFG.get("arabic_dialect", "saudi"), SELFIE_LINES["saudi"])
+            self.skills.selfie.set_voice(piper_ar, intro=intro, numbers=numbers)
         else:
             english = ARIAVoice(
                 voice_model=CFG.get("voice_model", "en_GB-alan-medium"),
@@ -496,10 +579,12 @@ class ARIAAgent:
                 except Exception as e:
                     print(f"[GAMES] Launcher init error: {e}", flush=True)
 
+            import tkinter.font as tkfont
+            self._status_font = tkfont.Font(root=self._root, family="monospace", size=18, weight="bold")
             self._status_var = tk.StringVar(value="Initialising...")
             tk.Label(self._root, textvariable=self._status_var,
                      bg=self.BMO_BG, fg=self.BMO_FG,
-                     font=("monospace", 18, "bold"), wraplength=700).place(
+                     font=self._status_font, wraplength=700).place(
                          relx=0.5, rely=0.88, anchor=tk.CENTER)
 
             self._pulse = 0
@@ -519,11 +604,13 @@ class ARIAAgent:
     def _draw_ui(self):
         if not self._root:
             return
+        # The next frame is always scheduled, in `finally`: before, any error
+        # in a frame skipped the reschedule and the face froze for good.
+        delay = 100
         try:
             media = getattr(self.skills, "media", None)
             if media and media.is_active():
                 self._pulse += 1
-                self._root.after(100, self._draw_ui)
                 return
 
             c = self._canvas
@@ -594,9 +681,17 @@ class ARIAAgent:
                 delay = 33 # ~30 FPS for fluid animation
             else:
                 delay = 100 if s in (S.SPEAK, S.THINK) else 150
-            self._root.after(delay, self._draw_ui)
-        except Exception:
-            pass
+        except Exception as e:
+            err = f"{type(e).__name__}: {e}"
+            if err != getattr(self, "_last_draw_error", None):  # once per new error, not 30x a second
+                self._last_draw_error = err
+                print(f"[GUI] Face frame failed: {err}", flush=True)
+                traceback.print_exc()
+        finally:
+            try:
+                self._root.after(delay, self._draw_ui)
+            except Exception:
+                pass  # the window is gone (shutting down)
 
     def _set_state(self, state, msg=""):
         self.state = state
@@ -605,7 +700,7 @@ class ARIAAgent:
             print(f"[{state.upper()}] {msg}", flush=True)
         if self._root and not self.headless:
             try:
-                self._status_var.set(msg or state)
+                self._status_var.set(rtl_for_tk(msg or state, self._status_font.measure, 680))
             except Exception:
                 pass
 
@@ -668,7 +763,9 @@ class ARIAAgent:
     def _no_speech(self, src):
         """Nobody actually spoke: a false wake, or no answer to something BMO asked."""
         if src == "REPLY":
-            if self._checkin_pending:
+            if self._pending_confirm:
+                self._pending_confirm = None  # no answer means no
+            elif self._checkin_pending:
                 self._checkin_pending = False
             else:
                 self.life.on_no_reply()
@@ -704,19 +801,97 @@ class ARIAAgent:
         if f and f._emotion in ("idle", "sleep", "sad") and f._emotion != emotion and self._life_can_speak():
             f.set_emotion(emotion)
 
-    def _is_privileged_action_allowed(self, action_name, speaker_name):
-        """Gate PC control / self-coding / Instagram posting to the owner's
-        voice — but only once voice ID is actually usable (resemblyzer
-        installed AND an owner is configured), otherwise fail open so this
-        doesn't silently break things for setups that never enrolled a voice."""
+    def _owner(self):
+        return CFG.get("voice_id_owner") or CFG.get("user_name", "")
+
+    def _owner_voice_enrolled(self):
+        owner = self._owner().lower()
+        return bool(self.voiceid.enabled and owner
+                    and any(n.lower() == owner for n in self.voiceid._profiles))
+
+    def _is_owner_voice(self, voice_name):
+        return bool(voice_name) and voice_name.lower() == self._owner().lower()
+
+    def _is_privileged_action_allowed(self, action_name, voice_name):
+        """Gate PC control / self-coding / Instagram posting / power-off to the
+        owner's voice. Only the voice counts: a face match is easy to fake with
+        a photo. Until the owner's voice is enrolled this fails open, so a new
+        setup isn't locked out."""
         if action_name not in PRIVILEGED_ACTIONS:
             return True
-        if not self.voiceid.enabled:
+        if not self._owner_voice_enrolled():
             return True
-        owner = CFG.get("voice_id_owner") or CFG.get("user_name", "")
-        if not owner:
+        return self._is_owner_voice(voice_name)
+
+    def _may_manage_ids(self, voice_name):
+        """Adding or forgetting voices and faces: anyone during first setup,
+        then only the owner's voice (so a guest can't blend their voice into
+        the owner's profile or register their face under the owner's name)."""
+        return not self._owner_voice_enrolled() or self._is_owner_voice(voice_name)
+
+    def _do_action(self, act, user_text, voice_name, arabic=False, speak=True):
+        """Owner lock, then "are you sure?" for risky actions, then run it.
+        Returns (what happened, for the brain; whether BMO said something)."""
+        name = act.get("action")
+        if not self._is_privileged_action_allowed(name, voice_name):
+            owner = self._owner()
+            print(f"[VOICEID] Blocked privileged action '{name}' — "
+                  f"voice={voice_name!r}, owner={owner!r}", flush=True)
+            self.enqueue(f"هذا الأمر خاص بـ{owner}، وما عرفت صوتك. آسف!" if arabic else
+                         f"That's a {owner}-only command and I don't recognize this voice, sorry.")
+            return f"Refused: only {owner} can do that. BMO already told them.", True
+        ask = CONFIRM.get(name)
+        if name == "mcp_call" and act.get("confirm"):
+            ask = (f"Use {act.get('label')}? Are you sure?", f"أستخدم {act.get('label')}؟ متأكد؟")
+            if arabic:   # the answer after "yes" is worded in Arabic too
+                act = dict(act, lang="ar", dialect=CFG.get("arabic_dialect", "saudi"))
+        if ask:
+            self._pending_confirm = {"act": act, "until": time.time() + 45, "text": user_text}
+            self.enqueue(ask[1 if arabic else 0])
+            self._listen_for_reply = True
+            return ("BMO asked them to confirm and will do it if they say yes. "
+                    "Don't call this tool again now."), True
+        if arabic and speak:
+            # Answers spoken straight to an Arabic speaker (no brain rewording) come in Arabic.
+            act = dict(act, lang="ar", dialect=CFG.get("arabic_dialect", "saudi"))
+        result = self._run_action(act, user_text, speak=speak)
+        return result, speak
+
+    def _run_action(self, act, user_text, speak=True):
+        self._set_state(S.THINK, "Executing action...")
+        result = self.skills.route(act, original_query=user_text)
+        self.life.on_action(act.get("action"))
+        if act.get("action") == "shutdown_system":
+            self._poweroff_after = True
+        if speak and act.get("action") == "mcp_call":
+            # Raw tool output (often JSON) is for the brain to put into words.
+            self.enqueue(self.ai.summarise(result or "Done.", user_text,
+                                           arabic=act.get("lang") == "ar",
+                                           dialect=act.get("dialect"),
+                                           source=f"Output of the {act.get('label', 'tool')} tool"))
+        elif speak:
+            said = result or "Done!"
+            if act.get("lang") == "ar":
+                said = arabic_result(said, act.get("dialect"))
+            self.enqueue(said)
+        return result or "Done."
+
+    def _answer_confirm(self, low, user_text, voice_name):
+        """Handle the reply to "are you sure?". True if this turn is used up."""
+        pending, self._pending_confirm = self._pending_confirm, None
+        if not pending or time.time() > pending["until"]:
+            return False
+        if YES.match(low):
+            act = pending["act"]
+            if not self._is_privileged_action_allowed(act.get("action"), voice_name):
+                self.enqueue(f"Only {self._owner()} can say yes to that one.")
+                return True
+            self._run_action(act, pending["text"])
             return True
-        return bool(speaker_name) and speaker_name.lower() == owner.lower()
+        if NO.match(low):
+            self.enqueue(random.choice(["Okay, I won't.", "Cancelled!", "Phew. Okay, never mind."]))
+            return True
+        return False  # they said something else: treat it as a new request
 
     def _tts_worker(self):
         while True:
@@ -788,7 +963,7 @@ class ARIAAgent:
                 threading.Thread(target=_lip_driver, daemon=True).start()
 
                 def on_start():
-                    self._set_state(S.SPEAK, clean_txt)
+                    self._set_state(S.SPEAK, strip_speech_tags(clean_txt))
                     if self._bmo_faces:
                         self._bmo_faces.set_speaking(True)
                     _audio_started.set()   # fire lip driver exactly when audio starts
@@ -1045,24 +1220,17 @@ class ARIAAgent:
 
     # ─── Main loop ──────────────────────────────────────────────────────────
     def _main_loop(self):
-        # Warm up local Whisper only if Groq STT isn't active
+        # The local Whisper (used while Groq's speech models rest) loads in the background.
         self._set_state(S.WARMUP, "Warming up systems...")
-        if self.stt.model and not self.stt._groq_ok:
-            try:
-                import whisper as _w
-                dummy = np.zeros(16000, dtype=np.float32)
-                self.stt.model.transcribe(dummy, fp16=False, beam_size=1, best_of=1, temperature=0.0)
-            except Exception:
-                pass
-        elif self.stt._groq_ok:
-            print("[WARMUP] Groq STT active — skipping local Whisper warmup.", flush=True)
 
         # Startup greeting
         ww   = CFG.get("wake_word_model", "alexa")
         name = CFG.get("assistant_name", "BMO")
         if self._language == "arabic":
             self.enqueue(
-                f"بيمو جاهز. جميع الأنظمة تعمل بشكل طبيعي. قل {ww} لتفعيلي."
+                f"هَلَا هَلَا! أَنَا بِيمُو، جَاهِزْ وَمَبْسُوطْ. احْكِي {ww} إِذَا بِدَّكْ تِحْكِي مَعِي!"
+                if CFG.get("arabic_dialect", "saudi") == "amman" else
+                f"هَلَا هَلَا! أَنَا بِيمُو، جَاهِزْ وَمِسْتَانِسْ. قُولْ {ww} إِذَا تَبِي تْكَلِّمْنِي!"
             )
         else:
             self.enqueue(
@@ -1131,7 +1299,8 @@ class ARIAAgent:
                 _face_thread.join(timeout=2.0)
                 # Voice ID wins when both fire — it's cheaper and already
                 # proven out; face ID just fills in when the voice is unknown.
-                speaker_name = _speaker_box.get("name") or _face_box.get("name")
+                voice_name   = _speaker_box.get("name")
+                speaker_name = voice_name or _face_box.get("name")
                 if user_text and not re.search(r"[^\W_]", user_text):
                     user_text = ""  # punctuation only, e.g. "." from noise
                 if user_text and faint and is_whisper_phantom(user_text):
@@ -1141,7 +1310,8 @@ class ARIAAgent:
                     if faint:
                         self._no_speech(src)
                     else:
-                        self.enqueue("I did not detect any speech. Please repeat.")
+                        self.enqueue("ما سمعت إشي، احكيها كمان مرة." if self._language == "arabic"
+                                     else "I did not detect any speech. Please repeat.")
                         skip_trigger = self._wait_tts()
                     continue
 
@@ -1151,6 +1321,12 @@ class ARIAAgent:
                 self.life.on_user_interaction(speaker_name, user_text)
 
                 low = user_text.lower()
+
+                # ── The answer to "are you sure?" ──────────────────────────
+                if self._pending_confirm and self._answer_confirm(low, user_text, voice_name):
+                    skip_trigger = self._wait_tts()
+                    self._maybe_power_off()
+                    continue
 
                 # ── Nightly check-in reply capture ─────────────────────────
                 if self._checkin_pending:
@@ -1170,13 +1346,16 @@ class ARIAAgent:
                     if self._bmo_faces:
                         self._bmo_faces.set_emotion("rude")
 
-                is_interrupt = False
-                if any(x in low for x in ["stop", "cancel", "be quiet", "shut up"]):
+                # Just "stop" / "shut up": stop talking (and pause the music,
+                # which is what "stop" usually means when nothing is being said).
+                # Longer sentences with "stop" in them go to the brain.
+                if STOP_TALKING.match(user_text):
                     self._do_interrupt()
-                    # Already acted on; left set, it would cut this command's reply
-                    # short and swallow the next wake word.
-                    self.interrupted.clear()
-                    is_interrupt = True
+                    self.interrupted.clear()  # left set, it would swallow the next wake word
+                    if getattr(self, "_spotify_playing", False) and re.search(r"stop|وقف", low):
+                        self._run_action({"action": "pause_spotify"}, user_text, speak=False)
+                    self._set_state(S.IDLE, "Okay, quiet.")
+                    continue
 
                 # Memory commands
                 if any(x in low for x in ["what do you remember", "what do you know about me", "what's my name", "do you remember me"]):
@@ -1215,6 +1394,15 @@ class ARIAAgent:
                     continue
 
                 # ── Speaker recognition (voice ID) ─────────────────────────
+                _id_change = (re.search(r"remember (?:my voice|my face|what i look like) as ([a-zA-Z]+)", low)
+                              or re.search(r"forget ([a-zA-Z]+)'?s (?:voice|face)", low))
+                if _id_change and not self._may_manage_ids(voice_name):
+                    print(f"[VOICEID] Blocked enrolment change — voice={voice_name!r}", flush=True)
+                    self.enqueue(f"Only {self._owner()} can teach me new voices and faces. "
+                                 f"Ask {self._owner()} to do it!")
+                    skip_trigger = self._wait_tts()
+                    continue
+
                 _enroll_m = re.search(r"remember my voice as ([a-zA-Z]+)", low)
                 if _enroll_m:
                     enroll_name = _normalize_name(_enroll_m.group(1).capitalize())
@@ -1285,10 +1473,14 @@ class ARIAAgent:
                     if memories:
                         context = "\n".join(f"- {m}" for m in memories)
                         self.enqueue(self.ai.summarise(context, f"What do you remember about {topic}?"))
-                    else:
+                        skip_trigger = self._wait_tts()
+                        continue
+                    if not re.search(r"what do you know about", low):
                         self.enqueue(f"I don't remember you mentioning anything about {topic}.")
-                    skip_trigger = self._wait_tts()
-                    continue
+                        skip_trigger = self._wait_tts()
+                        continue
+                    # "what do you know about space?" with nothing remembered is
+                    # a general question: let the brain answer it.
 
                 # Session-only reset (keeps long-term facts)
                 if any(x in low for x in ["forget everything", "reset memory", "clear memory"]):
@@ -1304,63 +1496,95 @@ class ARIAAgent:
                     skip_trigger = self._wait_tts()
                     continue
 
-                # ── Fast Intent Matching ─────────────────────────────────
-                fast_action = self.skills.match_intent(user_text)
-                if fast_action:
-                    action_name = fast_action.get("action")
-                    if not self._is_privileged_action_allowed(action_name, speaker_name):
-                        owner = CFG.get("voice_id_owner") or CFG.get("user_name", "")
-                        print(f"[VOICEID] Blocked privileged action '{action_name}' — "
-                              f"speaker={speaker_name!r}, owner={owner!r}", flush=True)
-                        self.enqueue(f"That's a {owner}-only command and I don't recognize this voice, sorry.")
-                        skip_trigger = self._wait_tts()
-                        continue
-                    self._set_state(S.THINK, "Executing action...")
-                    result = self.skills.route(fast_action, original_query=user_text)
-                    self.life.on_action(action_name)
-                    if result:
-                        self.enqueue(result)
-                    else:
-                        self.enqueue("Action processed but returned no response.")
-                    skip_trigger = self._wait_tts()
-                    self.sfx.play("done")
-
-                    if fast_action.get("action") == "shutdown_system":
-                        self.quit(poweroff=True)
-                        continue
-
-                    continue
-
-                if is_interrupt:
-                    continue
-
-                # ── LLM (Conversational Fallback) ─────────────────────────
-                t_llm0 = time.time()
-                ooc_instruction = (
-                    "(OOC: CRITICAL INSTRUCTION: Adjust your response length based on the user's input! "
-                    "For simple greetings or short commands, give a VERY SHORT 1-2 sentence answer. "
-                    "For complex questions, provide detail. Do not ramble. "
-                    "Optionally end your response with an emotion tag like [HAPPY], [SAD], [ANGRY], "
-                    "[EXCITED], [CONFUSED], [LAUGH], [IN_LOVE]. Do not say the tag aloud.)"
-                )
                 # ── Reply in Arabic: always in Arabic mode, or when spoken to in Arabic ──
                 # Whisper's label first: a Saudi speaker mixing in English words can be
                 # mostly Latin letters yet still Arabic (seen in testing).
                 reply_arabic = self._language == "arabic" or (
                     self._language == "auto"
                     and ((self.stt.last_language or "").lower() in ("arabic", "ar") or is_arabic_text(user_text)))
-                if reply_arabic:
-                    prompt_with_emotion = user_text + ARABIC_REPLY_RULE + "\n" + ooc_instruction
-                else:
-                    prompt_with_emotion = user_text + "\n" + ooc_instruction
-                if speaker_name:
-                    prompt_with_emotion = f"(OOC: The person currently speaking is {speaker_name} — greet or address them by name if it feels natural, don't force it.)\n" + prompt_with_emotion
+
+                # ── Instant commands: a few exact phrases skip the brain ────
+                fast_action = match_fast(user_text)
+                if (fast_action and fast_action.get("action") == "mcp_call"
+                        and not (self.skills.mcp and self.skills.mcp.owns(fast_action.get("tool")))):
+                    fast_action = None   # e.g. an email phrase with no Gmail server: the brain answers
+                if fast_action:
+                    self._do_action(fast_action, user_text, voice_name, arabic=reply_arabic)
+                    skip_trigger = self._wait_tts()
+                    self.sfx.play("done")
+                    self._maybe_power_off()
+                    continue
+
+                # Facts ("my name is ...") only from the owner, so a guest
+                # saying their name doesn't replace the owner's.
+                if self._may_learn(speaker_name):
+                    self.ai.learn(user_text)
+
+                t_llm0 = time.time()
+                prompt_with_emotion = turn_prompt(user_text, reply_arabic, speaker_name,
+                                                  # the brain vowels its own replies only when
+                                                  # there is no separate vowel-marking model
+                                                  tashkeel=(CFG.get("arabic_brain_tashkeel", True)
+                                                            and not self.diacritizer
+                                                            and not self._fish_arabic),
+                                                  expressive=self._fish_arabic,
+                                                  dialect=CFG.get("arabic_dialect", "saudi"))
                 if life_ctx:
                     prompt_with_emotion = life_ctx + prompt_with_emotion
                     self.life.followup_asked(life_fu)
-                reply = self.ai.ask(prompt_with_emotion)
+
+                # ── The brain decides: just chat, or call a skill ───────────
+                # In English an action's result is spoken the moment it's done,
+                # while the brain checks whether there is a second step. In
+                # Arabic the brain words the result itself, in Arabic.
+                spoke, results, used_mcp = [False], [], [False]
+
+                def on_tool(tool, args):
+                    act = to_action(tool, args, self.skills)
+                    if isinstance(act, str):
+                        print(f"[TOOLS] {act}", flush=True)
+                        return act
+                    # MCP output goes back to the brain to be put into words.
+                    used_mcp[0] = used_mcp[0] or act.get("action") == "mcp_call"
+                    result, said = self._do_action(act, user_text, voice_name, arabic=reply_arabic,
+                                                   speak=not reply_arabic and not used_mcp[0])
+                    spoke[0] = spoke[0] or said
+                    results.append(result)
+                    return result
+
+                # Ask the brain again after an action only when there may be a
+                # second step ("... and ..."), the action failed, or the answer
+                # must be worded in Arabic. Saves a round trip and tokens.
+                multi_step = bool(re.search(r"\b(?:and|then|also|plus|after that)\b", low))
+
+                def more():
+                    return reply_arabic or multi_step or used_mcp[0] or not spoke[0]
+
+                reply = None
+                if CFG.get("brain_tools", True):
+                    reply = self.ai.ask_with_tools(prompt_with_emotion, build_tools(CFG, self.skills),
+                                                   on_tool, keep=user_text, more=more)
+                if reply is None:
+                    # Offline, or Groq failed: the phrase table, then plain chat.
+                    legacy_action = self.skills.match_intent(user_text)
+                    if legacy_action:
+                        self._do_action(legacy_action, user_text, voice_name, arabic=reply_arabic)
+                        skip_trigger = self._wait_tts()
+                        self.sfx.play("done")
+                        self._maybe_power_off()
+                        continue
+                    reply = self.ai.ask(prompt_with_emotion, keep=user_text)
                 print(f"[TIMING] LLM: {time.time()-t_llm0:.2f}s | Reply: {reply}", flush=True)
                 self.semantic_memory.remember_async(user_text)  # background — never blocks the reply
+                if spoke[0] or not reply:
+                    # The action already answered out loud.
+                    if not spoke[0]:
+                        self.enqueue(results[-1] if results else "Done!")
+                    skip_trigger = self._wait_tts()
+                    self.sfx.play("done")
+                    self._maybe_power_off()
+                    continue
+
                 # Clean the reply so Piper TTS can speak the whole thought without breaking 
                 safe_reply = reply.replace("'", "").replace("<think>", "").replace("</think>", "")
                 if is_arabic_text(safe_reply):
@@ -1391,21 +1615,40 @@ class ARIAAgent:
                     "confused", "in_love", "love", "meme", "sleep", "music",
                     "calm", "sarcasm", "sarcastic", "shocked", "surprise",
                 }
+                if reply_arabic and self.diacritizer and not self._fish_arabic:
+                    safe_reply = self.diacritizer(safe_reply) or safe_reply
                 sentences = [s.strip() for s in re.split(r'(?<=[.!?؟])\s+|\n+', safe_reply) if s.strip()]
                 sentences = [s for s in sentences
                              if s.lower().strip(".,!?; ") not in _BARE_EMOTION_WORDS]
-                for s in sentences:
-                    self.enqueue(s)
+                if reply_arabic and self._fish_arabic and sentences:
+                    # One request: no gap between sentences, and the tone carries through.
+                    self.enqueue(" ".join(sentences))
+                else:
+                    for s in sentences:
+                        self.enqueue(s)
 
 
                 skip_trigger = self._wait_tts()
                 self.sfx.play("done")
+                self._maybe_power_off()
 
             except Exception as e:
                 traceback.print_exc()
                 self._set_state(S.ERROR, f"Error: {str(e)[:40]}")
                 self.sfx.play("error")
                 time.sleep(2)
+
+    def _may_learn(self, speaker_name):
+        """Learn facts from this speaker? Yes for the owner (by voice or face),
+        or for anyone until the owner's voice is enrolled."""
+        return (not self._owner_voice_enrolled()
+                or (bool(speaker_name) and speaker_name.lower() == self._owner().lower()))
+
+    def _maybe_power_off(self):
+        if self._poweroff_after:
+            self._poweroff_after = False
+            self._wait_tts()
+            self.quit(poweroff=True)
 
     def _check_alarm_shortcut(self, text):
         """Intercept simple alarm/reminder patterns before the LLM."""

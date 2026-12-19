@@ -13,7 +13,7 @@ class SpotifySkill:
         self.sp  = None
         cid = cfg.get("spotify_client_id", "")
         cs  = cfg.get("spotify_client_secret", "")
-        ru  = cfg.get("spotify_redirect_uri", "http://localhost:8888/callback")
+        ru  = cfg.get("spotify_redirect_uri", "http://127.0.0.1:8888/callback")
         if not HAS_SPOTIFY or not cid or not cs:
             print("[SPOTIFY] Disabled — no credentials.", flush=True)
             return
@@ -27,7 +27,7 @@ class SpotifySkill:
                 redirect_uri=ru, scope=scope, open_browser=False
             )
             if not am.get_cached_token():
-                print("[SPOTIFY] Run 'python spotify_setup.py' first.", flush=True)
+                print("[SPOTIFY] Not logged in. Run: python bmo/tools/spotify_setup.py", flush=True)
                 return
             self.sp = spotipy.Spotify(auth_manager=am)
             self.sp.current_user()

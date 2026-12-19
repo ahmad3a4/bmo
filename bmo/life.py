@@ -507,7 +507,7 @@ class LifeEngine:
         now = time.time()
         raw = self._ask_llm(
             f'Someone told their home robot: "{_clip(text, 300)}"\n'
-            f"It is {datetime.datetime.now().strftime('%A %H:%M')} now.\n"
+            f"It is {datetime.datetime.now().strftime('%A %I:%M %p').replace(' 0', ' ', 1)} now.\n"
             "If they mentioned something upcoming or ongoing that a caring friend would ask about "
             "later (an exam, interview, trip, appointment, match, feeling sick or stressed, a big "
             'plan), reply with only JSON: {"topic": "<short noun phrase for the thing itself, like '

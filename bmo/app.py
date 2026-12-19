@@ -115,8 +115,9 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
         """Silently process a command as if it were spoken."""
         low = text.lower()
 
-        # Check interrupts
-        if any(x in low for x in ["stop", "cancel", "be quiet", "shut up"]):
+        # Check interrupts (only a bare "stop", not any sentence containing it)
+        from bmo.skills.tools import STOP_TALKING
+        if STOP_TALKING.match(text):
             self.agent._do_interrupt()
             return
 
@@ -137,6 +138,7 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
 
     def _ask_llm(self, text):
         try:
+            self.agent.ai.learn(text)  # the web API needs the owner's token
             reply = self.agent.ai.ask(text + "\n(OOC: CRITICAL INSTRUCTION: Keep it short!)")
             safe_reply = reply.replace("'", "").replace("<think>", "").replace("</think>", "")
 

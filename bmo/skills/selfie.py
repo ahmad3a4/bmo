@@ -84,15 +84,19 @@ class SelfieSkill:
         self._play = None
         self._clips = None
         self._shutter = None
+        self._intro, self._numbers = INTRO, NUMBERS
 
-    def set_voice(self, voice):
+    def set_voice(self, voice, intro=None, numbers=None):
         """Spoken countdown through the TTS queue lagged the on-screen numbers, so the
-        lines are pre-rendered once (cached on disk) and played directly on cue."""
+        lines are pre-rendered once (cached on disk) and played directly on cue.
+        intro/numbers replace the English lines (BMO's Arabic voice passes its own)."""
+        if intro and numbers:
+            self._intro, self._numbers = intro, list(numbers)
         if hasattr(voice, "render_clips"):
             threading.Thread(target=self._prepare_clips, args=(voice,), daemon=True).start()
 
     def _prepare_clips(self, voice):
-        lines = [INTRO] + NUMBERS
+        lines = [self._intro] + self._numbers
         key = hashlib.sha1(json.dumps([voice.voice_onnx, voice.robotic_fx, lines]).encode()).hexdigest()[:12]
         out_dir = os.path.join(CACHE_DIR, "selfie_voice", key)
         clips = {t: os.path.join(out_dir, f"clip{i}.wav") for i, t in enumerate(lines)}
@@ -130,17 +134,17 @@ class SelfieSkill:
                 return "My camera eye wouldn't open. Try again?"
             clips = self._clips
             if clips:
-                intro = self._play(clips[INTRO])
+                intro = self._play(clips[self._intro])
                 self._preview(stream, media, 5.0, None, until=lambda: intro.poll() is not None)
                 self._preview(stream, media, 0.3, None)
             else:
-                self.speak(INTRO)
+                self.speak(self._intro)
                 self._preview(stream, media, 2.2, None)
             # Fixed schedule from t0 so the numbers never drift from one second apart.
             t0 = time.time()
             for i, n in enumerate(range(COUNTDOWN, 0, -1)):
                 if clips:
-                    self._play(clips[NUMBERS[i]])
+                    self._play(clips[self._numbers[i]])
                 else:
                     self.speak(str(n))
                 self._preview(stream, media, t0 + i + 1 - time.time(), str(n))

@@ -178,7 +178,7 @@ echo -e "${GREEN}╚════════════════════
 echo ""
 echo "Next steps:"
 echo "  1. Edit config.json — add your Spotify credentials & HA token"
-echo "  2. Run Spotify auth:  source venv/bin/activate && python spotify_setup.py"
+echo "  2. Run Spotify auth:  source venv/bin/activate && python bmo/tools/spotify_setup.py"
 echo "  3. Start ARIA:        source venv/bin/activate && python aria.py --headless"
 echo "  4. Self-test:         source venv/bin/activate && python aria.py --test"
 echo ""

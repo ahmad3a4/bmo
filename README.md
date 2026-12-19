@@ -119,11 +119,13 @@ At the start of a conversation, the mood is quietly passed to the brain, so it c
 
 - **Face ID.** "Remember my face as Ahmad" takes 5 photos. BMO then recognises that face (OpenCV face detection with an LBPH recogniser) to greet people by name and to know who's talking when it can't tell from the voice.
 - **Voice ID.** "Remember my voice as Ahmad" learns a voice (Resemblyzer). BMO then knows who's speaking on every turn, in parallel with speech-to-text, so it adds no delay.
-- **Owner lock.** Set `voice_id_owner` and the risky commands only work in your voice: PC control, powering off the Pi, Instagram posting and self-coding. BMO politely refuses anyone else.
+- **Owner lock.** Set `voice_id_owner` and the risky commands only work in your voice: PC control, powering off the Pi, Instagram posting and self-coding. BMO politely refuses anyone else. Only the voice counts here, because a face match can be fooled with a photo.
+- **Locked enrolment.** Once your voice is enrolled, only your voice can add or forget voices and faces, so a guest can't blend their voice into yours or register their face under your name.
+- **"Are you sure?"** Powering BMO off, shutting down or restarting the PC, Instagram posts and stories, writing new skills and deleting all notes each need a "yes" first (or "نعم" / "ايه"). Any other answer, or silence, cancels.
 
 ### Memory
 
-- **Facts about you.** BMO picks up things like "my name is…", "I'm 24 years old", "I live in…", "I like…", "I don't like…", "my job is…" and "my hobby is…", and keeps them in mind in every conversation.
+- **Facts about you.** BMO picks up things like "my name is…", "I'm 24 years old", "I live in…", "I like…", "I don't like…", "my job is…" and "my hobby is…", and keeps them in mind in every conversation. Once your voice is enrolled, it only learns these from you, so a guest saying "my name is Sara" doesn't rename you.
 - **Conversation recall.** "What did I say about my trip?" searches past conversations by meaning, using local embeddings through Ollama, not exact words.
 - **Mood journal.** At 21:30 BMO asks how your day was and logs your answer with a mood. "How have I been feeling?" reads it back.
 - "Forget everything" clears the current conversation. "Forget everything about me" wipes the facts and the recall memory.
@@ -157,11 +159,62 @@ BMO can run its own Instagram account:
 
 ### Helpers
 
-Weather anywhere, news headlines, web search with a spoken summary, timers, listing and cancelling alarms, notes ("note that…", find, list, delete), safe maths, Pi system status and which brain is active.
+Weather anywhere, news headlines, web search with a spoken summary, timers, daily alarms ("wake me up at 7"), reminders ("remind me to call mom in 20 minutes", "ذكرني أشرب موية بعد ساعة"), notes ("note that…", find, list, delete), safe maths, Pi system status and which brain is active.
 
 ### Teaches itself new skills
 
 "Learn a new skill that tells the time in Tokyo" makes BMO write a new Python skill with `gpt-oss-120b`, test it and load it straight away. Skills it writes are saved in `dynamic_skills/` and load at every start. Only the owner's voice can do this.
+
+### MCP servers
+
+BMO can use any [MCP](https://modelcontextprotocol.io) server: Gmail, Google Calendar, Home Assistant, GitHub, a file folder, anything that has one. List the servers under `mcp_servers` in `config.json`, in the same shape Claude Desktop and most MCP server READMEs use, so their setup snippets paste straight in. BMO connects at start, gives their tools to the brain next to its own, and you ask for them in your own words, in English or Arabic ("شو آخر الإيميلات؟").
+
+```json
+"mcp_servers": {
+  "gmail":  {"command": "npx", "args": ["-y", "<gmail-mcp-package>"], "env": {"...": "..."},
+             "tools": ["search_emails", "read_email"]},
+  "remote": {"url": "https://example.com/mcp", "headers": {"Authorization": "Bearer ..."}}
+}
+```
+
+Local servers (`command`, `args`, `env`, `cwd`) run as child processes; remote ones (`url`, `headers`) use streamable HTTP, or SSE when the URL ends in `/sse` or `"transport": "sse"` is set. BMO's own extras, all optional:
+
+| Key | What it does |
+|---|---|
+| `tools` | Only these tools (`*` wildcards work). Without it a server gets at most 10, since every tool description is sent with each request and the free Groq tier allows 8,000 tokens a minute |
+| `confirm` | Tools BMO asks "are you sure?" about first (`["send_*", "delete_*"]`). Without it BMO asks for any tool that isn't marked read-only and whose name sounds like a change (send, delete, create, update, post…) |
+| `timeout` | Seconds per tool call (30) |
+| `disabled` | `true` keeps the entry without connecting |
+
+MCP tools are owner-only (the owner's voice, once enrolled), their output goes back to the brain to be put into words, and a server that crashes reconnects on the next call. Each local server's own log is in `data/mcp_<name>.log`. Like the other skills they need the main brain model: while it rests after the free tier's daily limit, they wait too.
+
+#### Gmail (built in, read-only)
+
+BMO comes with its own Gmail MCP server (`bmo/mcp_servers/gmail.py`). It asks Google only for read access, so it can't send, change or delete anything, and your mail goes only between the Pi and Google. It has four tools: latest emails, unread count, search (Gmail search words like `from:sara newer_than:7d`) and reading one email. "شو آخر الإيميلات؟", "في إيميلات جديدة؟", "check my email" and "any new emails?" run instantly, even while the main brain model rests; anything else ("did Sara email me about dinner?", "اقرألي إيميل البنك") goes through the brain.
+
+To connect it, once:
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), create a project and enable the **Gmail API**.
+2. Under **Google Auth Platform**, set up the consent screen (audience *External*), add your Gmail address as a test user, then **Publish app**. In *Testing*, Google logs BMO out every 7 days.
+3. Under **Clients**, create a client of type **Desktop app** and download its JSON to `data/gmail_credentials.json` on the Pi.
+4. Run `python bmo/tools/gmail_setup.py` on the Pi's desktop, or `python bmo/tools/gmail_setup.py --manual` over SSH (open the link on any device, then paste back the address the browser ends on). Google warns the app isn't verified: it's your own, so press *Advanced → Go to BMO*.
+
+The script saves the login to `data/gmail_token.json` and adds the `gmail` server to `config.json`. Restart BMO.
+
+#### Smart home (built in, finds devices by itself)
+
+BMO's smart-home MCP server (`bmo/mcp_servers/smarthome.py`) finds devices on the home Wi-Fi with no setup and controls them locally, with no cloud account:
+
+| Devices | Setup |
+|---|---|
+| Shelly (every generation), WLED, Tasmota, TP-Link Kasa, Chromecast and Google Nest speakers | None: plug it in and BMO finds it |
+| Yeelight | Turn on "LAN control" for the bulb in the Yeelight app |
+| Philips Hue | Press the bridge's round button, then say "scan for devices" (lights and rooms both appear) |
+| Tuya / Smart Life | Found and listed, but controlling them needs a Smart Life account link (not built yet) |
+
+It listens for devices announcing themselves all the time, so a new one shows up within seconds, and every 10 minutes it pings the network, asks each device with a web page what it is, and sends the Yeelight and Kasa discovery broadcasts. Say "طفي الضو", "ولع ضو المطبخ", "شغل مروحة الصالون", "سكر كل الضواو" or "turn off the kitchen light": these run instantly, even while the main brain model rests. Through the brain: brightness and colours ("خلي ضو الصالون أحمر"), Nest speaker volume and pause, "شو الأجهزة اللي عندي؟", and renaming ("سمي هاد الضو ضو الصالون"). Arabic names find English ones ("ضو المطبخ" finds a Hue room called Kitchen). Devices and their names are kept in `data/smarthome.json`. The TV BMO already controls is left out, so the brain doesn't get two ways to it.
+
+The TV skill finds the TV by itself too: when the router gives it a new address, BMO looks for it on the network and saves the new address in `config.json`.
 
 ### Web control page
 
@@ -171,14 +224,16 @@ BMO serves a small control page on port 8080 (`http://<pi-address>:8080`). It sh
 
 ## Voice commands
 
-Start with **"hey bmo"**. Most commands have several phrasings, and the examples below are tested against the real intent matcher. Anything that isn't a command goes to the brain as normal conversation, in English or Arabic.
+Start with **"hey bmo"**, then just ask, in English or Arabic, in your own words. BMO's brain reads the whole sentence and decides whether you want something done or just want to talk, so "turn off the music" pauses Spotify, "شغل التلفزيون" turns the TV on, and "I have an exam next week" stays a chat instead of skipping your song. Two-step requests work too: "turn off the TV and pause the music".
+
+The phrases below are examples, not a list to memorise. A few short ones ("pause", "next song", "what time is it", "roast me", "selfie", "volume 40", and in Arabic "كم الساعة؟" / "قديش الساعة" / "شو التاريخ") skip the brain and run instantly. In Arabic the time comes back the way people say it, in the chosen dialect: "الساعة تنتين إلا تلت الظهر". Arabic music commands run instantly too, with an Arabic answer: "شغل أغنية لفيروز", "شغل على سبوتيفاي عمرو دياب", "وقف الأغنية", "الأغنية الجاية", "اللي قبلها", "خلي الصوت على 40". So do the camera ones: "صورني سيلفي" (with an Arabic countdown), "شو شايف؟", "كيف شكلي؟", "طقطق علي"; the camera answers in the chosen dialect. Web searches too: "ابحث على جوجل عن أحمد ياسين", "دوّر لي على مطاعم في عمان", "شو آخر أخبار جي تي اي ستة؟"; BMO sums up the results in the chosen dialect, even while the main model is resting. Say "اسمي …" or "ناديني …" and BMO remembers your name. Without internet, BMO falls back to matching phrases like these.
 
 | Area | Say |
 |---|---|
 | **Chat** | anything: "how are you?", "tell me a story", "هلا بيمو، وش مسوي اليوم؟" |
 | **BMO's day** | "how was your day?", "what did you do today?", "read me your diary", "what did you do yesterday?" |
 | **Quiet** | "quiet mode", "leave me alone", "be quiet for a while" (3 hours) · "you can talk again" |
-| **Interrupt** | "stop", "cancel", "be quiet", "shut up", or "hey bmo" while it's talking |
+| **Interrupt** | "stop", "cancel", "be quiet", "shut up", or "hey bmo" while it's talking (on its own; "how do I stop procrastinating?" is a question) |
 | **Camera** | "what do you see?", "can you see me?", "what do I look like?", "read this", "look through your camera" |
 | **Roast** | "roast me", "roast my fit", "rate my outfit", "judge my look" |
 | **Selfie** | "selfie", "take a selfie" |
@@ -192,11 +247,12 @@ Start with **"hey bmo"**. Most commands have several phrasings, and the examples
 | **Home** | "turn on the living room light", "turn off the bedroom light" |
 | **Instagram** | "post on instagram", "post a story", "check instagram comments", "instagram followers", "show my instagram qr" |
 | **Fun** | "let's play games", "stop games", "chill" / "relax" (lo-fi), "stop relax", "show me a meme", "show me a meme about cats", "tell me a joke", "tell me a fact", "I'm bored" |
-| **Helpers** | "weather in Riyadh", "latest news", "search for …", "set a 10 minute timer", "set a timer for 30 seconds", "list my alarms", "cancel the morning alarm", "note that …", "calculate 12 times 4" |
+| **Helpers** | "weather in Riyadh", "latest news", "search for …", "set a timer for 10 minutes", "wake me up at 7", "remind me to call mom in 20 minutes", "what alarms do I have?", "cancel the morning alarm", "add a note to buy milk", "what's 15 times 37?" |
+| **Arabic** | "شغل التلفزيون", "طفي التلفزيون", "كم الساعة؟", "ذكرني أشرب موية بعد ساعة", or anything else in your own words |
 | **Self-coding** | "learn a new skill that …", "write a skill to …" |
 | **System** | "system status", "brain status", "close the image" |
 
-Device commands understand English phrases only. Arabic always works for conversation.
+Risky actions ask "are you sure?" first; see [Recognising people](#recognising-people).
 
 ---
 
@@ -212,9 +268,10 @@ flowchart LR
     R --> FID["Face ID<br/>OpenCV LBPH"]
     STT --> CMD{"Built-in<br/>command?"}
     CMD -- yes --> BI["Memory · journal · diary<br/>enrolment · quiet mode"]
-    CMD -- no --> INT{"Intent<br/>registry"}
-    INT -- match --> SK["Skills<br/>PC · TV · Spotify · camera · selfie · …"]
-    INT -- no match --> LLM["Brain<br/>Groq gpt-oss · Ollama fallback"]
+    CMD -- no --> LLM["Brain with tools<br/>Groq gpt-oss"]
+    LLM -- "tool call" --> OK{"Owner lock<br/>are you sure?"}
+    OK --> SK["Skills<br/>PC · TV · Spotify · camera · alarms · …"]
+    SK -- "result" --> LLM
     BI & SK & LLM --> LANG{"Reply<br/>language"}
     LANG -- English --> EN["Piper 'bmo' voice<br/>+ robot effects"]
     LANG -- Arabic --> AR["Fish Audio 'بيمو'<br/>→ Orpheus → Piper"]
@@ -224,8 +281,8 @@ flowchart LR
 1. **Wake.** OpenWakeWord scores every 80 ms of audio against the "hey bmo" model. Above `wake_threshold`, BMO plays a chime and starts recording.
 2. **Record.** Each 30 ms frame is high-passed at 200 Hz, which removes fan and table rumble, and classified as speech or not by webrtcvad. Recording stops once the last second is quiet, or after `no_speech_timeout` if no clear speech was heard.
 3. **Understand.** The recording goes to Whisper. At the same time, voice ID and a camera face check run in parallel threads, so knowing who's talking costs no extra time.
-4. **Decide.** Built-in commands are checked first (memory, journal, enrolment, quiet mode, BMO's day). Then the intent registry (`bmo/skills/registry.py`) tries its ordered patterns. A match runs a skill right away, without the LLM.
-5. **Think.** Anything else goes to the brain, with a few notes added: who is speaking, BMO's current mood, a welcome back if they've been away, a follow-up if one is due, and "reply in Saudi Arabic" if you spoke Arabic.
+4. **Decide.** Built-in commands are checked first (memory, journal, enrolment, quiet mode, BMO's day), then a handful of short exact phrases that run instantly ("pause", "next song").
+5. **Think.** Everything else goes to the brain, with a few notes added: the time, who is speaking, BMO's current mood, a welcome back if they've been away, a follow-up if one is due, and "reply in Saudi Arabic" if you spoke Arabic. The brain also gets BMO's skills as 12 tools (`bmo/skills/tools.py`): music, TV, PC, timers and alarms, notes, camera, screen, info, fun, BMO itself, Instagram and new skills. If it calls one, the owner lock and "are you sure?" check run, then the skill. In English the result is spoken at once; in Arabic the brain words it in Arabic. If the request had two parts, the brain then calls the second tool. If Groq is unreachable, the old phrase table (`bmo/skills/registry.py`) and the offline brain take over.
 6. **Speak.** The reply is split into sentences, each sentence goes to the English or Arabic voice by its script, and the mouth moves in time. When it's done, BMO goes straight back to listening.
 
 ### BMO's inner life loop
@@ -267,9 +324,9 @@ When BMO asks something on its own, such as a greeting with a question, a follow
 |---|---|---|---|
 | Wake word | OpenWakeWord "hey bmo" | Push-to-talk (Enter key) | |
 | Speech-to-text | Groq Whisper | Local Whisper (`tiny.en`) | |
-| Brain | Groq `gpt-oss` | Ollama `llama3.2:3b` | "My brain is offline" |
+| Brain | Groq `gpt-oss` with tools | Phrase table for commands, Ollama `llama3.2:3b` for chat | "My brain is offline" |
 | English voice | Piper "bmo" + robot effects | espeak | |
-| Arabic voice | Fish Audio "بيمو" | Groq Orpheus Saudi (Sultan) | Piper Arabic (Kareem) |
+| Arabic voice | Same voice on your PC (S2-Pro, unlimited) | Fish Audio "بيمو" | Groq Orpheus Saudi (Sultan), then Piper Arabic (Kareem) |
 | Camera | `rpicam-still` / `rpicam-vid` | Camera features turn themselves off | |
 | Optional pieces | TV, Spotify, Home Assistant, GPIO LEDs, Instagram | Missing or failing ones are skipped; BMO keeps running | |
 
@@ -284,6 +341,7 @@ Measured on this Raspberry Pi 5:
 | Recording ends after you stop talking | about 0.75 s (when speech is clearly detected) |
 | Speech-to-text (Groq Whisper) | 0.3–0.5 s |
 | Brain reply (Groq `gpt-oss`) | 0.3–1.0 s |
+| A command through the brain (decide + run) | about 0.2–0.6 s more than before; "pause", "next song" and a few other short phrases skip it |
 | English voice starts after the reply is ready | about 0.4–0.5 s |
 | Arabic voice (Fish Audio) starts | about 0.8 s |
 | Selfie preview | about 15 frames a second |
@@ -297,6 +355,8 @@ Accuracy checks from development:
 | Word errors on 25 real Saudi speakers, `whisper-large-v3` | 38.6% (turbo: 43.3%) |
 | Arabic BMO voice read back by Whisper | 4.3% of characters wrong |
 | Speech detection in 15 s of real room noise | correctly ignored; gives up after the timeout |
+| Brain choosing the right action, 59 test sentences in English and Arabic (`tests/commands.json`) | 58 of 59 on the first run, 59 of 59 after clarifying the camera tool; 0.2–0.9 s per decision |
+| Chat sentences that used to trigger commands ("I have an exam next week", "do you know any stories?", "turn off the music" powering off) | all handled correctly, by the brain and by the offline phrase table |
 
 The speed work that got it here: Piper moved into BMO's own process (short replies used to start about 2 seconds late), the speaker now starts after 0.1 s of audio instead of waiting for half a second, and recording stops when you stop talking instead of after a fixed window.
 
@@ -413,11 +473,13 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | Feature | What to do |
 |---|---|
 | Spotify | Add `spotify_client_id` and `spotify_client_secret`, then run `python bmo/tools/spotify_setup.py` once. |
+| Gmail (read-only) | Put a Google *Desktop app* OAuth client in `data/gmail_credentials.json`, then run `python bmo/tools/gmail_setup.py` once. See [Gmail](#gmail-built-in-read-only). |
 | Windows PC | See [Windows PC control](#windows-pc-control). |
 | Android TV | Turn on ADB debugging on the TV, set `tv_type` to `adb` and `adb_tv_ip`, then say "connect to the tv". |
 | Home Assistant | Set `home_assistant_url` and a long-lived `home_assistant_token`. |
 | Instagram | Set `instagram_username` and `instagram_password`, or import a browser session with the scripts in `bmo/tools/`. |
 | Arabic BMO voice | Add a Fish Audio API key as `fish_audio_api_key`. Use `"fish_audio_model": "s2.1-pro-free"` for Fish's free model. |
+| Unlimited Arabic voice | Run `install_pc_voice.ps1` on a Windows PC with an NVIDIA card (8 GB is enough), then set `"pc_tts_url": "http://<pc-address>:3030"`. It runs Fish's open S2-Pro model locally, cloning the voice from `data/fish_voice_ref/` (an audio clip plus a `.txt` of its words). Non-commercial use only. |
 | Lo-fi mode | Needs `mpv` (or VLC's `cvlc`) for the radio streams. |
 | Games | Install RetroArch (`sudo apt install retroarch`), or point `retroarch_bin` at it. |
 
@@ -436,9 +498,13 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | `language` | `english` | `english`, `arabic`, or `auto` (bilingual, detected every turn) |
 | `groq_api_key` | — | Needed for speech-to-text, the brain and vision |
 | `groq_model` | `turbo` | `turbo` / `fast` = gpt-oss-20b, `smart` = gpt-oss-120b |
+| `groq_backup_models` | `["qwen/qwen3.8-27b", "openai/gpt-oss-20b"]` | Tried in order while the main model is rate limited (each Groq model has its own daily quota), so BMO keeps talking |
+| `llm_fallbacks` | `[]` | Brains to try, in order, after the main Groq model, from any OpenAI-compatible provider: `{"provider": "gemini", "model": "gemini-3-flash-preview", "reasoning_effort": "low", "tools": true}`. Providers: `groq`, `gemini`, `mistral`, `openrouter`, `orcarouter`, `kimi`, `cerebras` (or give a `url`). `tools: true` gives that model BMO's skills; leave it off until a model is tested with them. A model that hits its limit rests as long as its provider says; one that refuses for lack of credit, a plan or a valid key rests 6 hours. When set, it replaces `groq_backup_models` (list those in it too) |
+| `provider_keys` | `{}` | API keys for those providers: `{"gemini": "...", "mistral": "..."}` |
 | `ollama_model` | `llama3.2:3b` | Offline fallback brain |
 | `whisper_model` | `tiny.en` | Local Whisper, used only if Groq is unreachable |
 | `chat_memory_turns` | `12` | How many back-and-forth turns BMO keeps in mind |
+| `brain_tools` | `true` | The brain picks skills itself. `false` goes back to phrase matching only |
 
 ### Hearing
 
@@ -453,6 +519,9 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | `input_device` / `output_device` | auto | Part of the device name (e.g. `usb pnp`) or its number |
 | `input_sample_rate` | auto | Force a microphone sample rate |
 | `silence_threshold` | `0.006` | Only used if webrtcvad isn't installed |
+| `whisper_model` | `tiny.en` | Pi-side Whisper for English |
+| `local_whisper_model` | `""` | Pi-side Whisper used while both Groq speech models (`whisper-large-v3`, then `whisper-large-v3-turbo`, each with its own daily quota) rest. Empty: `whisper_model` in English, `small` for Arabic (English-only models can't hear Arabic). With faster-whisper installed, a 2-second command takes about 7 s on a Pi 5 |
+| `stt_local_preload` | `true` | Load it at startup in the background (about 500 MB), so it's ready the moment Groq rests |
 
 ### Voice
 
@@ -464,6 +533,13 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | `fish_audio_api_key` | — | Fish Audio key for the Arabic BMO voice |
 | `fish_audio_voice` | `33c6…9286` | The Fish voice to use (the "بيمو" voice) |
 | `fish_audio_model` | `s2.1-pro` | `s2.1-pro-free` for Fish's free model |
+| `fish_audio_enabled` | `true` | Fish speaks Arabic. The brain then writes like a person talking, with voice directions Fish acts out (`[بنبرة متحمسة]`, `[ضحكة قصيرة]`, `<emphasis>…</emphasis>`), and each reply goes to Fish in one piece. The screen and the offline voice drop the directions. `false` skips Fish but keeps the key, so Arabic uses BMO's own voice (`arabic_voice_model`) |
+| `stt_prompt` | `بيمو، سبوتيفاي، فيروز، …` | Words speech recognition should expect, so names come out right (without it, فيروز was heard as فيروس). Add your own names here. If Whisper "hears" only these words in silence, BMO ignores it |
+| `arabic_dialect` | `saudi` | Which spoken Arabic BMO uses: `saudi`, or `amman` (Jordanian, urban Ammani: شو، هسّا، بدّي، ق said as ء) |
+| `arabic_brain_tashkeel` | `true` | Adds vowel marks (tashkeel) for the dialect to Arabic replies, so the voice says dialect words right. `false` lets Piper add them, which it does the formal (فصحى) way |
+| `arabic_tashkeel_model` | `""` | Empty: the chat brain writes the vowel marks into its own replies (sounded best in testing). A Groq model name such as `qwen/qwen3.8-27b` adds them in a second step instead (about 0.3 s, its own daily quota); if it changes any words, Piper marks that reply |
+| `pc_tts_url` | — | Your PC's s2.cpp voice server, e.g. `http://192.168.100.148:3030`. Used first for Arabic; Fish cloud covers while the PC is off |
+| `pc_tts_reference` | `data/fish_voice_ref/bemo_sample_0.mp3` | The clip the PC clones the voice from; its words go in a `.txt` with the same name |
 | `arabic_tts_voice` | `sultan` | Groq Orpheus Saudi voice used when Fish fails |
 | `arabic_tts_model` | `canopylabs/orpheus-arabic-saudi` | Groq's Arabic voice model |
 | `arabic_fallback_voice_model` | `ar_JO-kareem-low` | Local Piper Arabic voice, the last fallback |
@@ -508,9 +584,11 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | `tv_type` | `cec` | `adb`, `roku`, `cec`, `samsung` (SmartThings) or `http` |
 | `adb_tv_ip` / `adb_tv_port` | — / `5555` | Android TV address |
 | `smartthings_token` / `smartthings_device_id` | — | For Samsung TVs |
-| `spotify_client_id` / `spotify_client_secret` / `spotify_redirect_uri` | — / — / `http://localhost:8888/callback` | Spotify app credentials |
+| `spotify_client_id` / `spotify_client_secret` / `spotify_redirect_uri` | — / — / `http://127.0.0.1:8888/callback` (Spotify no longer accepts `localhost`) | Spotify app credentials |
 | `home_assistant_url` / `home_assistant_token` | — | Home Assistant |
 | `news_count` | `5` | Headlines per news request |
+| `mcp_servers` | `{}` | MCP servers whose tools BMO can use; see [MCP servers](#mcp-servers) |
+| `mcp_max_result_chars` | `3000` | Longest tool output handed to the brain |
 | `api_token` | generated | Token for the web API |
 | `retroarch_bin` | `retroarch` | RetroArch command |
 | `led_enabled` + `led_*_pin` | `false`, 17 / 27 / 22 / 23 | Optional GPIO status LEDs |
@@ -521,6 +599,7 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 |---|---|---|
 | `instagram_username` / `instagram_password` | — | Account login |
 | `instagram_post_enabled` / `instagram_post_time` | `true` / `10:00` | Daily post |
+| `instagram_announce` | `true` | Say Instagram news out loud ("I replied to … on Instagram!"), unprompted |
 | `instagram_story_enabled` / `instagram_story_time` | `true` / `18:00` | Daily story |
 | `instagram_replies_enabled` / `instagram_reply_interval_minutes` | `true` / `30` | Replying to comments |
 | `instagram_theme` | BMO adventures… | What posts are about |
@@ -599,11 +678,15 @@ bmo/
   games.py                  RetroArch launcher
   tv.py                     TV control (ADB, Roku, CEC, SmartThings, HTTP)
   self_coder.py             Writes new skills
+  mcp_client.py             MCP servers as tools for the brain
+  mcp_servers/gmail.py      BMO's own read-only Gmail MCP server
+  mcp_servers/smarthome.py  Smart-home MCP server that finds devices by itself
   app.py                    Web control page and API (port 8080)
   config.py                 Default settings
   paths.py                  Every file path in one place
   skills/
-    registry.py             Voice phrase patterns → actions, in priority order
+    tools.py                Skills as tools for the brain, instant phrases, "are you sure?" list
+    registry.py             Phrase patterns → actions (offline fallback)
     router.py               Runs the action
     vision.py               "What do you see", "read this", roasts
     selfie.py               Live preview, countdown, saved photo
@@ -621,6 +704,8 @@ sounds/                     Chimes
 web/                        Control page
 docs/images/                Pictures for this README
 dynamic_skills/             Skills BMO wrote for itself
+tests/                      test_offline.py (no internet needed) and run_brain_corpus.py,
+                            which sends the sentences in commands.json to the real brain
 voices/                     Piper voices (not in git)
 data/                       Everything personal (not in git)
 ```
@@ -644,11 +729,11 @@ Greetings need a face enrolment ("remember my face as …") and the camera able 
 **"Chill" starts music instead of quieting BMO.**
 "Chill" is lo-fi mode. To make BMO stop talking on its own, say "quiet mode" or "leave me alone".
 
-**A Spotify command goes to chat.**
-Name Spotify: "play Daft Punk on spotify". Use "what is playing" for the current song.
+**A command goes to chat, or a chat triggers a command.**
+Add the sentence to `tests/commands.json` with what should happen, run `myenv/bin/python tests/run_brain_corpus.py --only "<words>"`, and adjust the tool descriptions in `bmo/skills/tools.py`. When Groq is down, BMO uses the stricter phrase table, so say it plainly: "play Daft Punk on spotify", "next song".
 
-**Setting alarms or reminders by voice doesn't work.**
-Voice can list and cancel them, but setting new ones by voice isn't wired up yet. Timers do work: "set a 10 minute timer".
+**BMO says a command is owner-only, but it's me.**
+Your voice wasn't recognised this time (a cold, a noisy room). Say it again closer to the mic, or refresh your profile with "remember my voice as Ahmad".
 
 **The log shows `onnxruntime … Failed to detect devices under /sys/class/drm`.**
 Harmless. ONNX Runtime looks for a GPU the Pi doesn't have.

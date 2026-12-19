@@ -9,6 +9,7 @@ import datetime
 import threading
 
 from bmo.paths import MEMORY_FILE
+from bmo.arabic_speech import spoken_time, spoken_date
 from bmo.self_coder import SelfCoder
 from bmo.skills.spotify import SpotifySkill
 from bmo.skills.pc_control import PCControlSkill
@@ -53,6 +54,8 @@ class SkillsRouter:
         self.news_n   = cfg.get("news_count", 5)
         self._last_query = ""
         self.instagram = None  # set via set_instagram()
+        self.alarms    = None  # set via set_alarms()
+        self.mcp       = None  # MCPHub, set by the agent when MCP servers are configured
 
         # ── TV Control ───────────────────────────────────────────────────
         self.tv = TVSkill(cfg) if HAS_TV else None
@@ -96,6 +99,15 @@ class SkillsRouter:
         """Attach the InstagramScheduler instance."""
         self.instagram = scheduler
 
+    def set_alarms(self, alarms):
+        """Attach the AlarmManager, so the brain can set alarms and reminders."""
+        self.alarms = alarms
+
+    def _alarms(self, fn, *args):
+        if not self.alarms:
+            return "Alarms are not available."
+        return getattr(self.alarms, fn)(*args)
+
     def match_intent(self, text):
         """Fast regex-based intent matching to bypass LLM for core commands."""
         low = text.lower()
@@ -125,8 +137,10 @@ class SkillsRouter:
 
     def _route_search_web(self, action_data):
         query = action_data.get("query", self._last_query)
-        raw   = web_search(query)
+        raw   = web_search(query, news=bool(action_data.get("news")))
         if self.ai_sum and raw and raw != "No results found.":
+            if action_data.get("lang") == "ar":
+                return self.ai_sum(raw, query, arabic=True, dialect=action_data.get("dialect"))
             return self.ai_sum(raw, query)
         return raw[:400]
 
@@ -229,8 +243,11 @@ class SkillsRouter:
             "current_track":    lambda ad: self.spotify.current_track(),
 
             # ── Time / Date ──────────────────────────────────────────────
-            "get_time": lambda ad: f"The current time is {datetime.datetime.now().strftime('%I:%M %p')}.",
-            "get_date": lambda ad: f"Today is {datetime.datetime.now().strftime('%A, %B %d, %Y')}.",
+            # "lang": "ar" comes from the agent when the answer is spoken straight to an Arabic speaker.
+            "get_time": lambda ad: (spoken_time(dialect=ad.get("dialect")) if ad.get("lang") == "ar" else
+                                    f"The current time is {datetime.datetime.now().strftime('%I:%M %p').lstrip('0')}."),
+            "get_date": lambda ad: (spoken_date(dialect=ad.get("dialect")) if ad.get("lang") == "ar" else
+                                    f"Today is {datetime.datetime.now().strftime('%A, %B %d, %Y')}."),
 
             # ── Weather ──────────────────────────────────────────────────
             "get_weather": lambda ad: get_weather(ad.get("location", "your city")),
@@ -238,11 +255,22 @@ class SkillsRouter:
             # ── Web Search (with optional AI summary) ────────────────────
             "search_web": self._route_search_web,
 
+            # ── MCP servers (config.json "mcp_servers") ──────────────────
+            "mcp_call": lambda ad: (self.mcp.call(ad.get("tool", ""), ad.get("args") or {})
+                                    if self.mcp else "No MCP servers are connected."),
+
             # ── News ─────────────────────────────────────────────────────
             "get_news": lambda ad: get_news(self.news_n),
 
             # ── Timers ───────────────────────────────────────────────────
             "set_timer": self._route_set_timer,
+
+            # ── Alarms / Reminders ───────────────────────────────────────
+            "alarm_set":     lambda ad: self._alarms("set_alarm", ad.get("time", ""), ad.get("label", "alarm")),
+            "alarm_list":    lambda ad: self._alarms("list_alarms"),
+            "alarm_cancel":  lambda ad: self._alarms("cancel_alarm", ad.get("label", "alarm")),
+            "reminder_add":  lambda ad: self._alarms("add_reminder", ad.get("text", ""), int(ad.get("minutes", 10))),
+            "reminder_list": lambda ad: self._alarms("list_reminders"),
 
             # ── Volume ───────────────────────────────────────────────────
             "set_volume": lambda ad: set_system_volume(ad.get("level", 75)),
@@ -255,8 +283,9 @@ class SkillsRouter:
             "home_list_entities": lambda ad: self.ha.list_entities(),
 
             # ── Vision (camera) ───────────────────────────────────────────
-            "vision_describe": lambda ad: self.vision.describe(ad.get("question", "")),
-            "vision_roast":    lambda ad: self.vision.roast(),
+            "vision_describe": lambda ad: self.vision.describe(ad.get("question", ""),
+                                                              ad.get("lang") == "ar", ad.get("dialect")),
+            "vision_roast":    lambda ad: self.vision.roast(ad.get("lang") == "ar", ad.get("dialect")),
             "take_selfie":     lambda ad: self.selfie.take(),
 
             # ── Bored Activity ────────────────────────────────────────────
