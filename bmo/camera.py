@@ -7,6 +7,10 @@ import threading
 
 # Two rpicam processes at once fail with "camera in use".
 _LOCK = threading.Lock()
+# How many callers are waiting for the camera. The gesture watcher, which holds it
+# for long stretches, checks this every frame and lets go.
+_WANT = 0
+_WANT_LOCK = threading.Lock()
 
 
 class CameraBusy(Exception):
@@ -17,10 +21,29 @@ def has_camera() -> bool:
     return shutil.which("rpicam-still") is not None
 
 
+def wanted() -> bool:
+    """Someone is waiting for the camera."""
+    return _WANT > 0
+
+
 @contextlib.contextmanager
-def exclusive(timeout=15):
-    """Hold the camera for longer jobs, e.g. a live preview."""
-    if not _LOCK.acquire(timeout=timeout):
+def exclusive(timeout=15, background=False):
+    """Hold the camera for longer jobs, e.g. a live preview. A background holder
+    (the gesture watcher) lets go when wanted() turns true; it doesn't count as
+    waiting itself."""
+    global _WANT
+    got = _LOCK.acquire(blocking=False)
+    if not got:
+        if not background:
+            with _WANT_LOCK:
+                _WANT += 1
+        try:
+            got = _LOCK.acquire(timeout=timeout)
+        finally:
+            if not background:
+                with _WANT_LOCK:
+                    _WANT -= 1
+    if not got:
         raise CameraBusy()
     try:
         yield

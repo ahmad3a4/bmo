@@ -343,7 +343,19 @@ def test_backup_model_when_rate_limited():
 def test_12_hour_times():
     from bmo.alarms import to_12h
     assert [to_12h(t) for t in ("19:05", "07:00", "00:30", "12:00")] == ["7:05 PM", "7:00 AM", "12:30 AM", "12:00 PM"]
-    assert "12-hour" in brain.turn_prompt("hi") and ("AM" in brain.turn_prompt("hi") or "PM" in brain.turn_prompt("hi"))
+    t = brain.turn_prompt("what time is it in tokyo")
+    assert "12-hour" in t and ("AM" in t or "PM" in t)
+    assert "12-hour" in brain.turn_prompt("ذكرني بعد ساعة أشرب موية")
+    for chat in ("شو اكل؟ ماكرونة ولا فصولية؟", "يلعن أبوك", "hi"):   # no clock: it kept saying the time
+        t = brain.turn_prompt(chat)
+        assert "12-hour" not in t and "AM" not in t and "PM" not in t and "never mention it" in t, chat
+    assert brain._part_of_day(20) == "evening" and brain._part_of_day(9) == "morning"
+    chat = ["شو أخبارك اليوم؟", "ما عندي وقت هسا", "صباح الخير يا بيمو", "تعبان كتير الليلة", "شو بتعمل الحين؟",
+            "how was your day today", "good morning bmo", "I'm late for work", "ظهري بوجعني", "بكرا عندي امتحان"]
+    asks = ["كم الساعة؟", "قديش باقي للمغرب؟", "صحيني الساعة 7", "شو الوقت هلأ؟", "remind me in 10 minutes",
+            "set an alarm for 7 am", "when is sunset", "إيمتى أذان العصر؟", "ذكرني بكرا الساعة 5"]
+    assert not [t for t in chat if brain._TIME_TALK.search(t)]
+    assert all(brain._TIME_TALK.search(t) for t in asks)
 
 
 def test_arabic_time_and_date():
@@ -640,6 +652,313 @@ def test_fallback_providers():
     g._post(history, 10)
     assert [p for p, _, _ in sent] == ["gemini"]
 
+
+def test_phone_remote():
+    import time as _t
+    import bmo.remote as R
+    from bmo.skills.tools import match_fast
+
+    class Faces:
+        _emotion = None
+        def set_emotion(self, e): self._emotion = e
+
+    class Agent:
+        state, _language, _fish_arabic, _bmo_faces = "idle", "arabic", True, Faces()
+        def __init__(self): self.said = []
+        def _tts_idle(self): return True
+        def enqueue(self, t): self.said.append(t)
+        def speak_reply(self, reply, arabic): self.said.append(reply)
+
+    assert R.is_rude("ك س") and R.is_rude("F.U.C.K") and R.is_rude("يلعن")
+    assert not R.is_rude("مرحبا يا بيمو") and not R.is_rude("what's the capital of Jordan?")
+    a = Agent()
+    r = R.PhoneRemote(a, port=1, cfg={"arabic_dialect": "amman"})
+    k = r.key
+    assert r.check(k) and not r.check("") and not r.check(k + "x") and "&l=ar" in r.url()
+    assert r.submit("1.1.1.1", "x", "hi", "tv_off") == (False, "Unknown button.")
+    assert r.submit("1.1.1.1", "x", "  ", "ask")[0] is False
+    assert r.submit("1.1.1.1", "x", "f u c k", "say", lang="ar") == (False, "بيمو ما بيحكي هيك 🙈")
+    assert r.submit("1.1.1.1", "عمر", "مرحبا يا بيمو", "say") == (True, "Sent!")
+    ok, msg = r.submit("1.1.1.1", "عمر", "again", "say")
+    assert not ok and msg.startswith("Slow down")           # one phone can't flood BMO
+    assert r.submit("2.2.2.2", "Sara", "", "love", lang="ar")[0]   # a button: the page's language
+    for _ in range(50):
+        if all(e["status"] == "done" for e in r.items()):
+            break
+        _t.sleep(0.05)
+    items = r.items()
+    assert [e["status"] for e in items] == ["done", "done"]
+    assert items[0]["reply"] == "رسالة من عمر: مرحبا يا بيمو" and a.said[0] == items[0]["reply"]
+    assert a._bmo_faces._emotion == "in_love" and items[1]["text"] == ""
+    assert items[1]["reply"] == "بحبكم كلكم!"
+    assert r.items(since=2) == []
+    full, R.QUEUE_MAX = R.QUEUE_MAX, 0                       # a full queue says so
+    try:
+        assert r.submit("3.3.3.3", "", "hi", "ask")[1].startswith("BMO has a queue")
+    finally:
+        R.QUEUE_MAX = full
+    for t in ("اعرض الريموت", "كود الريموت", "show the remote", "phone remote"):
+        assert match_fast(t) == {"action": "show_remote_qr"}, t
+    assert match_fast("show the qr code") is None           # still Instagram's, in the registry
+
+
+def test_gestures():
+    from bmo.gestures import Detector
+    d = Detector()
+    assert all(d.feed(i * 0.1) is None for i in range(30))          # nobody there
+    out = [d.feed(10 + i * 0.1, "Thumb_Up", 0.8, 0.5, 0.3) for i in range(8)]
+    assert out.count("thumb_up") == 1                              # held: once, not every frame
+    d = Detector()                                                 # a still palm says "stop"
+    out = [d.feed(20 + i * 0.1, "Open_Palm", 0.9, 0.5 + 0.005 * (i % 2), 0.3) for i in range(8)]
+    assert "palm" in out
+    d = Detector()                                                 # a moving one is a wave
+    xs = [0.40, 0.48, 0.56, 0.48, 0.40, 0.48, 0.56, 0.48, 0.40]
+    out = [d.feed(30 + i * 0.12, "Open_Palm", 0.9, x, 0.3) for i, x in enumerate(xs)]
+    assert "wave" in out and "palm" not in out
+    d = Detector()                                                 # unsure, or far away: ignored
+    assert not any(d.feed(40 + i * 0.1, "Victory", 0.3, 0.5, 0.3) for i in range(12))
+    assert not any(d.feed(50 + i * 0.1, "Victory", 0.9, 0.5, 0.03) for i in range(12))
+    d = Detector()
+    out = [d.feed(60 + i * 0.1, "Victory", 0.9, 0.5, 0.3) for i in range(40)]
+    assert out.count("victory") == 1                               # one selfie per 20 s
+
+    import threading as th
+    import bmo.agent as agent_mod
+    A = agent_mod.ARIAAgent
+
+    class Fake:
+        _LOVE_BACK = A._LOVE_BACK
+        def __init__(self, state="idle", talking=False, pending=None):
+            self.state, self._talking, self._pending_confirm = state, talking, pending
+            self._language, self._bmo_faces, self._listen_for_reply = "arabic", None, True
+            self._gesture_ev, self._stop_recording = th.Event(), th.Event()
+            self.recording, self._gesture_reply, self.log = th.Event(), None, []
+        def _tts_idle(self): return not self._talking
+        def _do_interrupt(self): self.log.append("interrupt")
+        def enqueue(self, t): self.log.append(t)
+        def _run_action(self, act, text): self.log.append(act["action"]); self.state = "think"
+        def _set_state(self, s, m=""): self.state = s
+
+    f = Fake(talking=True); A._on_gesture(f, "palm"); assert f.log == ["interrupt"]
+    f = Fake(); A._on_gesture(f, "palm"); assert f.log == []        # nothing to stop
+    f = Fake(pending={"until": 9e18, "act": {}, "text": "x"})
+    A._on_gesture(f, "thumb_up")
+    assert f._gesture_reply == "yes" and f._gesture_ev.is_set() and f._stop_recording.is_set()
+    assert A._gesture_trigger(f) == "GESTURE_REPLY" and not f._listen_for_reply
+    f = Fake(); A._on_gesture(f, "wave"); assert A._gesture_trigger(f) == "WAVE"
+    f = Fake(state="think"); A._on_gesture(f, "wave"); assert not f._gesture_ev.is_set()
+    f = Fake(); A._on_gesture(f, "victory"); assert f.log == ["take_selfie"] and f.state == "idle"
+    f = Fake(); A._on_gesture(f, "love"); assert f.log and "بحبك" in f.log[0] or "أحبك" in f.log[0]
+
+
+def test_reels():
+    import os as _os, subprocess as _sp, tempfile
+    from bmo import reels
+    from bmo.skills.tools import match_fast
+    for t in ("make a reel", "let's make a reel", "record an instagram reel", "اعمل ريل", "يلا نعمل ريل",
+              "صورلي ريل", "سوي ريل للانستغرام"):
+        assert match_fast(t) == {"action": "make_reel"}, t
+    assert match_fast("real madrid") is None
+    assert match_fast("اعمل ري للانستقرام") == {"action": "make_reel"}     # Whisper dropped the ل
+    for t in ("انشر آخر ريل", "نزل الريل ع الانستغرام", "post the last reel"):
+        assert match_fast(t) == {"action": "offer_last_reel"}, t
+
+    class _Agent:                                   # "post the last reel" asks again
+        _language, _last_voice_name, _pending_confirm, _listen_for_reply = "arabic", "Ahmad", None, False
+        enqueue = staticmethod(lambda t: None)
+        skills = type("R", (), {"instagram": object(), "media": None})()
+    rm = reels.ReelMaker(_Agent(), {"arabic_dialect": "amman"})
+    rm.last = {"video": "/x/reel_1.mp4", "caption": "c", "title": "بيمو"}
+    q = rm.offer_last()
+    assert q == "أنزل آخر ريل، بيمو، ع الإنستغرام؟" and rm.agent._listen_for_reply
+    assert rm.agent._pending_confirm["act"] == {"action": "post_reel", "video": "/x/reel_1.mp4", "caption": "c",
+                                                "lang": "ar", "dialect": "amman"}
+    assert rm.agent._pending_confirm["who"] == "Ahmad"
+    s = reels.parse_script('Sure! {"title": "[بحماس] بيمو بالمكتب", "voiceover": "شوفوا!", '
+                           '"caption": "يوم حلو ✨ #بيمو"} hope you like it', arabic=True)
+    assert s == {"title": "بيمو بالمكتب", "voiceover": "شوفوا!", "caption": "يوم حلو ✨ #بيمو"}
+    s = reels.parse_script("no json here", arabic=False)                # the brain failed: still a reel
+    assert s["title"] and s["voiceover"] and "#BMO" in s["caption"]
+    chunks = reels.subtitle_chunks("[بحماس] واحد اتنين تلاتة اربعة خمسة ستة سبعة تمانية تسعة", 6.0)
+    assert [c[0] for c in chunks] == ["واحد اتنين تلاتة اربعة", "خمسة ستة سبعة تمانية تسعة"]  # no lonely word
+    assert chunks[0][1] == reels.VOICE_DELAY and abs(chunks[-1][2] - (6.0 + reels.VOICE_DELAY)) < 0.05
+    with tempfile.TemporaryDirectory() as d:                           # a real (short) edit
+        clip, out = _os.path.join(d, "c.mjpeg"), _os.path.join(d, "r.mp4")
+        _sp.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "testsrc2=size=320x240:rate=10",
+                 "-t", "1", "-f", "mjpeg", clip], check=True)
+        reels.build_reel(clip, 10, out, title="Hi", voiceover="", work_dir=d)
+        probe = _sp.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_name,width,height",
+                         "-of", "csv=p=0", out], capture_output=True, text=True).stdout.split()
+        assert probe == ["h264,1080,1920", "aac"], probe
+
+
+def test_selfie_posting():
+    import os as _os, tempfile, time as _t
+    from PIL import Image
+    from bmo import reels
+    from bmo.skills.tools import match_fast, to_action
+    # What Ahmad said (Whisper wrote "بتتنزل" for "بدك تنزّل"), and friends
+    assert match_fast("بتتنزل السيلفي رقم 15 على الانستقرام") == {"action": "offer_selfie_post", "number": 15}
+    assert match_fast("انشر السيلفي رقم ١٤") == {"action": "offer_selfie_post", "number": 14}
+    assert match_fast("post my last selfie") == {"action": "offer_selfie_post", "number": None}
+    assert match_fast("صورني سيلفي") == {"action": "take_selfie"}          # taking one is still taking one
+    assert to_action("instagram", {"action": "post_selfie", "number": 3}) == {"action": "offer_selfie_post",
+                                                                              "number": 3}
+    assert reels.strip_emoji("سيلفي حلوة 📸✨ #بيمو #BMO") == "سيلفي حلوة"
+
+    with tempfile.TemporaryDirectory() as d:
+        old = reels.SELFIES_DIR
+        reels.SELFIES_DIR = d
+        try:
+            for i, stamp in enumerate(("2026-01-01_10-00-00", "2026-01-02_10-00-00")):
+                Image.new("RGB", (400, 300), (40 * i, 90, 120)).save(_os.path.join(d, f"selfie_{stamp}.jpg"))
+            assert reels.ReelMaker.selfie_path(1)[0].endswith("01_10-00-00.jpg")
+            assert reels.ReelMaker.selfie_path()[1:] == (2, 2)                  # the last one
+            assert reels.ReelMaker.selfie_path(5)[0] is None
+            sq = reels.square_photo(reels.ReelMaker.selfie_path(2)[0], _os.path.join(d, "sq.jpg"))
+            assert Image.open(sq).size == (1080, 1080)
+
+            class _Agent:
+                _language, _last_voice_name, _pending_confirm, _listen_for_reply = "arabic", "Ahmad", None, False
+                said = []
+                enqueue = staticmethod(lambda t: _Agent.said.append(t))
+                _tts_idle = staticmethod(lambda: True)
+                skills = type("R", (), {"instagram": object(), "media": None})()
+            rm = reels.ReelMaker(_Agent(), {"arabic_dialect": "amman"})
+            rm.describe = lambda path: "a man doing a peace sign"
+            rm.write_caption = lambda seen, arabic, dialect: "سيلفي مع أحمد ✌️ #بيمو"
+            old_square, reels.square_photo = reels.square_photo, lambda src, out: src
+            try:
+                assert rm.offer_selfie(9) == "عندي بس 2 سيلفي."
+                assert rm.offer_selfie(2) == "لحظة، بكتب كابشن للسيلفي رقم 2…"
+                for _ in range(50):
+                    if rm.agent._pending_confirm:
+                        break
+                    _t.sleep(0.05)
+            finally:
+                reels.square_photo = old_square
+            act = rm.agent._pending_confirm["act"]
+            assert act["action"] == "post_photo_file" and act["caption"] == "سيلفي مع أحمد ✌️ #بيمو"
+            assert rm.agent._pending_confirm["who"] == "Ahmad" and rm.agent._listen_for_reply
+            assert _Agent.said[-1] == "أنزل السيلفي رقم 2 ع الإنستغرام؟ الكابشن: سيلفي مع أحمد"
+        finally:
+            reels.SELFIES_DIR = old
+
+
+def test_conversation_mode():
+    import time as _t
+    import numpy as np
+    from bmo import conversation as cv
+    from bmo.arabic_speech import arabic_result
+    from bmo.skills.tools import match_fast, to_action, STOP_TALKING
+    # Turning it on and off, by phrase and by the brain's tool
+    for t in ("وضع المحادثة", "شغل وضع المحادثة", "تضوي وضع المحادثة", "خليك سامعني", "بدون كلمة التنبيه",
+              "conversation mode", "turn on conversation mode", "keep listening"):
+        assert match_fast(t) == {"action": "conversation_on"}, t
+    for t in ("طفي وضع المحادثة", "ارجع لكلمة التنبيه", "خلص المحادثة", "stop conversation mode",
+              "conversation mode off", "go back to the wake word"):
+        assert match_fast(t) == {"action": "conversation_off"}, t
+    for t in ("بس", "خلاص", "stop"):                       # still just "stop talking"
+        assert STOP_TALKING.match(t) and not match_fast(t), t
+    assert match_fast("كيف المحادثة مع صاحبك") is None
+    assert to_action("bmo", {"action": "conversation_on"}) == {"action": "conversation_on"}
+
+    mode = cv.ConversationMode({"conversation_timeout_minutes": 1})
+    assert not mode.on and mode.turn_off() == cv.ALREADY_OFF
+    assert mode.turn_on() == cv.ON and mode.on and mode.turn_on() == cv.ALREADY_ON
+    assert not mode.expired() and mode.expired(_t.time() + 61)
+    assert mode.turn_off(timed_out=True) == cv.TIMED_OUT and not mode.on
+    assert not cv.ConversationMode({"conversation_timeout_minutes": 0, "conversation_mode": True}).expired(_t.time() + 1e6)
+    for line in (cv.ON, cv.ALREADY_ON, cv.OFF, cv.ALREADY_OFF, cv.TIMED_OUT):
+        ar = arabic_result(line, "amman")
+        assert ar != line and "وضع المحادثة" in ar, line
+    assert "طفّيت" in arabic_result(cv.OFF, "amman") and "ما حدا" in arabic_result(cv.TIMED_OUT, "amman")
+
+    # Is it for BMO? Its name settles it; otherwise one short yes/no request.
+    asked = []
+    def ask(answer):
+        return lambda m: asked.append(m[0]["content"]) or answer
+    assert cv.for_bmo("يا بيمو شو الجو اليوم", 400, "", ask("no")) and not asked
+    assert cv.for_bmo("what's the weather tomorrow?", 5, "It's sunny today!", ask("Yes."))
+    assert "5 seconds ago" in asked[-1] and "sunny" in asked[-1]
+    assert not cv.for_bmo("did you send the report to Sami?", 300, "", ask("no"))
+    assert cv.for_bmo("طيب وبكرا؟", 4, "", ask(None))            # brain down, BMO just spoke
+    assert not cv.for_bmo("طيب وبكرا؟", 400, "", ask(None))      # brain down, long quiet
+    def boom(m):
+        raise RuntimeError("offline")
+    assert not cv.for_bmo("hello there", None, "", boom)
+
+    # Finding speech in the wake-word loop's audio: silence stays silent, a voice
+    # (a harmonic, syllable-paced test signal) is caught with what came before it.
+    sr = 48000
+    def feed(sig):
+        pcm = (np.clip(sig, -1, 1) * 32767).astype(np.int16)
+        c, chunk, events = cv.SpeechCatcher(sr), int(1280 * sr / 16000), []
+        for i in range(0, len(pcm) - chunk, chunk):
+            raw = pcm[i:i + chunk]
+            ev = c.feed(raw, raw[np.arange(0, len(raw), len(raw) / 1280)[:1280].astype(int)])
+            if ev:
+                events.append((ev, i / sr))
+            if ev == "done":
+                return events, c
+        return events, c
+    assert feed(np.zeros(sr * 3))[0] == []
+    t = np.arange(int(2.0 * sr)) / sr
+    voice = sum(np.sin(2 * np.pi * 140 * k * t) / k for k in range(1, 25)) * (0.55 + 0.45 * np.sin(2 * np.pi * 4 * t))
+    voice *= 0.3 / np.max(np.abs(voice))
+    events, c = feed(np.concatenate([np.zeros(int(1.5 * sr)), voice, np.zeros(sr * 3)]))
+    assert [e for e, _ in events] == ["start", "done"], events
+    assert 1.5 <= events[0][1] < 2.2 and 3.5 < events[1][1] < 5.0, events
+    rec = c.take()
+    assert rec.shape[1] == 1 and len(rec) / sr >= 2.0 + 0.5      # the whole voice, and the lead-in
+    assert c.voiced_seconds >= cv.SpeechCatcher.MIN_VOICED_S
+    long_talk, _ = feed(np.concatenate([np.zeros(sr), np.tile(voice, 10)]))
+    assert long_talk[-1][0] == "done" and long_talk[-1][1] < 1 + 15 + 1   # capped at max_s
+    assert _.full and not c.full                 # (a song while music plays is dropped by the agent)
+
+
+def test_six_seven():
+    import time as _t
+    from bmo.faces import BMOFaces
+    from bmo.skills.tools import match_fast, to_action
+    for t in ("67", "6-7", "Six seven!", "do the 67", "hey bmo, 67", "٦٧", "ستة سبعة", "سبعة وستين",
+              "سكس سفن", "اعمل 67", "قول سكس سفن", "يا بيمو 67"):
+        assert match_fast(t) == {"action": "six_seven"}, t
+    for t in ("خمسة ستة سبعة ثمانية", "set a timer for 67 minutes", "السيلفي رقم 67", "what is 6 times 7"):
+        assert (match_fast(t) or {}).get("action") != "six_seven", t
+    assert match_fast("خلي الصوت على 67") == {"action": "set_volume", "level": 67}
+    assert to_action("fun", {"action": "six_seven"}) == {"action": "six_seven"}
+
+    class _Canvas:      # records what the face draws
+        def __init__(self):
+            self.texts = []
+        def winfo_width(self): return 800
+        def winfo_height(self): return 480
+        def create_text(self, *a, **k): self.texts.append((a, k.get("text")))
+        def __getattr__(self, name): return lambda *a, **k: None
+    f = BMOFaces(_Canvas())
+    c = _Canvas()
+    f.draw(c, 400, 240, 0, "idle")
+    assert not f.doing_six_seven() and not [t for _, t in c.texts if t in ("6", "7")]
+    f.six_seven(0.5)
+    ys = {}
+    for pulse in (3, 10):              # left hand up, then right hand up: they take turns
+        c = _Canvas()
+        f.draw(c, 400, 240, pulse, "speaking")
+        ys[pulse] = {t: a[1] for a, t in c.texts if t in ("6", "7")}
+        assert set(ys[pulse]) == {"6", "7"}
+    assert (ys[3]["6"] - ys[3]["7"]) * (ys[10]["6"] - ys[10]["7"]) < 0
+    _t.sleep(0.6)
+    assert not f.doing_six_seven()     # and it stops by itself
+
+    # BMO's line, in its language, while the face does the move
+    from bmo.agent import ARIAAgent
+    class _A:
+        _bmo_faces, _language, _SIX_SEVEN = f, "arabic", ARIAAgent._SIX_SEVEN
+    line = ARIAAgent._six_seven(_A(), {"action": "six_seven"})
+    assert line in ARIAAgent._SIX_SEVEN["arabic"] and f.doing_six_seven()
+    _A._language = "english"
+    assert ARIAAgent._six_seven(_A(), {}) in ARIAAgent._SIX_SEVEN["english"]
 
 if __name__ == "__main__":
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]

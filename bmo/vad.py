@@ -19,15 +19,17 @@ class Endpointer:
     # ~99.9% of an idle room's energy is rumble below 300 Hz. So each frame is
     # high-passed at 200 Hz and classified by webrtcvad on spectral shape.
 
-    def __init__(self, sr, silence_s=1.0, no_speech_s=3.5, aggressiveness=2):
+    def __init__(self, sr, silence_s=1.0, no_speech_s=3.5, aggressiveness=2, started=False):
+        """started: speech is already under way (conversation mode found it),
+        so there is no chime to skip and only the end is left to find."""
         self.available = HAS_VAD and sr in VAD_RATES
         self.sr = sr
         self.frame_len = int(sr * FRAME_S)
         self.frames = 0
         self.voiced_frames = 0
-        self.heard_speech = False
+        self.heard_speech = started
 
-        self._skip = int(0.30 / FRAME_S)       # wake chime + filter warm-up
+        self._skip = 0 if started else int(0.30 / FRAME_S)       # wake chime + filter warm-up
         self._grace = int(0.45 / FRAME_S)
         self._no_speech = int(no_speech_s / FRAME_S)
         # Measured: room noise peaks at 3/10 voiced frames, speech runs 7-10/10.

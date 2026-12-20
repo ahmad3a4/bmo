@@ -2,7 +2,7 @@ import json
 import secrets
 import threading
 import os
-from http.server import SimpleHTTPRequestHandler, HTTPServer
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import urllib.parse
 import re
 
@@ -41,7 +41,50 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
     def _authorized(self):
         return secrets.compare_digest(self.headers.get("X-BMO-Token", ""), API_TOKEN)
 
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _remote(self):
+        return getattr(self.agent, "remote", None) if self.agent else None
+
+    def log_message(self, fmt, *args):
+        # Phones poll the feed every 2 s: keep those out of the log.
+        if "/api/remote/feed" not in str(args[0] if args else ""):
+            super().log_message(fmt, *args)
+
     def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(url.query)
+        key = (q.get("k") or [""])[0]
+
+        # The phone remote: the page, and what BMO has been sent and said.
+        if url.path in ("/remote", "/remote/"):
+            remote = self._remote()
+            if not remote or not remote.check(key):
+                self.send_error(403, "This link is old: scan the QR code on BMO's screen again")
+                return
+            self.path = "/remote.html"
+            return super().do_GET()
+        if url.path == "/api/remote/feed":
+            remote = self._remote()
+            if not remote or not remote.check(key):
+                return self._json(403, {"ok": False, "message": "old link"})
+            try:
+                since = int((q.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            return self._json(200, {"ok": True, "items": remote.items(since),
+                                    "state": str(getattr(self.agent, "state", ""))})
+        if url.path == "/remote.html":
+            self.send_error(404)   # only through /remote?k=…
+            return
+
         # API Endpoints
         if self.path.startswith("/api/status"):
             self.send_response(200)
@@ -67,6 +110,19 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
         return json.loads(post_data.decode('utf-8') or "{}")
 
     def do_POST(self):
+        if self.path == "/api/remote/send":
+            remote = self._remote()
+            try:
+                data = self._read_json_body() if int(self.headers.get("Content-Length", 0) or 0) <= 4096 else {}
+            except Exception:
+                return self._json(400, {"ok": False, "message": "Bad request"})
+            if not remote or not remote.check(data.get("k")):
+                return self._json(403, {"ok": False, "message": "This link is old: scan the QR code again."})
+            ok, msg = remote.submit(self.client_address[0], str(data.get("name") or ""),
+                                    str(data.get("text") or ""), str(data.get("kind") or ""),
+                                    lang="ar" if data.get("lang") == "ar" else "en")
+            return self._json(200 if ok else 400, {"ok": ok, "message": msg})
+
         if self.path in ("/api/command", "/api/speak") and not self._authorized():
             self.send_response(401)
             self.send_header('Content-Type', 'application/json')
@@ -121,6 +177,19 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
             self.agent._do_interrupt()
             return
 
+        # The instant phrases first (TV, music, the phone remote…), as when spoken.
+        # Tool calls to MCP servers are left to the voice path, which words their output.
+        from bmo.skills.tools import match_fast
+        quick = match_fast(text)
+        if quick and quick.get("action") != "mcp_call":
+            if re.search(r"[\u0600-\u06FF]", text):
+                from bmo.agent import CFG
+                quick = dict(quick, lang="ar", dialect=CFG.get("arabic_dialect", "saudi"))
+            self.agent._run_action(quick, text)
+            self.agent._set_state("idle", "")
+            self.agent.sfx.play("done")
+            return
+
         # Try skills
         fast_action = self.agent.skills.match_intent(text)
         if fast_action:
@@ -166,11 +235,12 @@ def run_server(agent, port=8080):
         os.makedirs(WEB_DIR)
 
     server_address = ('', port)
-    httpd = HTTPServer(server_address, BMOAPIHandler)
+    ThreadingHTTPServer.daemon_threads = True
+    httpd = ThreadingHTTPServer(server_address, BMOAPIHandler)
     print(f"[API] Starting BMO Web App on port {port}...")
     httpd.serve_forever()
 
-def start_bmo_app(agent):
-    thread = threading.Thread(target=run_server, args=(agent,), daemon=True)
+def start_bmo_app(agent, port=8080):
+    thread = threading.Thread(target=run_server, args=(agent, port), daemon=True)
     thread.start()
     return thread

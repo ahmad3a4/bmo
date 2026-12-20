@@ -68,6 +68,18 @@ There are 18 faces in total. Besides the 12 above: angry, upset, TV mode (square
 - **The brain:** Groq's `gpt-oss-120b` (or the faster `gpt-oss-20b`) with BMO's personality: short, playful, a little unhinged, and it swears back if you swear at it. A local Ollama model (`llama3.2:3b`) takes over if Groq is unreachable, and the conversation history is mirrored so nothing is lost when it switches.
 - **The voice:** a custom Piper voice trained on BMO clips, run through sox for BMO's robot sound (pitch down, a short echo and a phaser). Piper runs inside BMO's own process, so a short reply starts playing in about half a second. Speech is lip-synced on the face, syllable by syllable.
 
+### Conversation mode (no wake word)
+
+Say "وضع المحادثة" / "خليك سامعني" or "conversation mode" and BMO stops waiting for "hey bmo". It answers whenever someone talks to it, so a back-and-forth flows like a normal conversation. Say "طفي وضع المحادثة" / "ارجع لكلمة التنبيه" or "stop conversation mode" to go back. The screen shows *وضع المحادثة: احكي معي عادي* while it's on.
+
+Answering everything said in a room would be a disaster, so:
+- **It finds speech itself.** The same webrtcvad detector that ends recordings runs on the wake-word loop's audio. It records in that same mic stream, starting a second before the speech began, so the first word isn't lost. Coughs and laughs under 0.4 s of speech are ignored.
+- **It can't hear itself.** It doesn't listen while BMO talks (or for half a second after), while its lo-fi mode plays, or while a game or a reel is running. The log says why, e.g. `[CONVO] Not listening: relax mode is on.` Spotify doesn't pause it: the music plays on another device (the PC, a phone, the TV), which is often too far away for the mic to hear. When a song is loud enough to be caught, 15 seconds of sound with no pause while Spotify plays is dropped as the song.
+- **It checks whether the words were for it.** Before the full brain, a one-word yes/no request (about 150 tokens instead of several thousand) asks: was this said to BMO, or are people talking to each other, on the phone, or is it the TV? It knows how long ago BMO spoke and what it said, so "and tomorrow?" right after a weather answer counts. Saying BMO's name, or "hey bmo" mid-sentence, skips the check. The log shows each decision: `[CONVO] Not for BMO (0.28s): …`. Tested on real sentences: "شو أخبار الطقس بكرا؟" and "can you play some music?" were answered; "وين حطيت مفاتيح السيارة؟" said to a friend, a phone call to mum and a question to a colleague were ignored.
+- **It switches itself off.** After 10 minutes with nobody talking to it (`conversation_timeout_minutes`), BMO says so and goes back to the wake word. "hey bmo" works the whole time.
+
+Overheard words that aren't for BMO are dropped: they're not kept in the chat history, memory or the diary, and the camera isn't used to see who said them.
+
 ### Two languages (English and Arabic)
 
 With `"language": "auto"`, BMO is bilingual. Whisper works out which language you spoke on every turn. Speak Arabic and BMO answers in everyday **Saudi dialect**, not formal فصحى. Speak English and it answers in English. Each sentence is sent to the right voice based on its script:
@@ -115,6 +127,23 @@ At the start of a conversation, the mood is quietly passed to the brain, so it c
 - **Selfies.** Say "selfie": the screen becomes a live mirrored camera preview at about 15 frames a second, BMO says "Selfie time!" and counts down 5 to 1 with big numbers on screen, then a shutter click, a white flash, and your photo for 4 seconds. The countdown is pre-recorded in BMO's voice, so the sound lands at the same instant as the number on screen. Photos are saved in `data/selfies/` and numbered in BMO's album.
 - One thing uses the camera at a time. Vision, face recognition, selfies and BMO's glances take turns instead of failing with "camera busy".
 
+### Gestures
+
+BMO also watches for hand signs, so you can talk to it without saying a word:
+
+| Sign | When | What BMO does |
+|---|---|---|
+| ✋ Open palm, held still | BMO is talking | Stops talking |
+| 👋 Wave | BMO is idle | Starts listening, as if you said "hey BMO" |
+| 👍 / 👎 Thumbs up / down | BMO just asked "are you sure?" | Yes / no |
+| 👍 / 👎 Thumbs up / down | Any other time | A happy / sad face |
+| ✌️ Peace sign, held | BMO is idle | Takes a selfie |
+| 🤟 Love-you sign | BMO is idle | Says it loves you back |
+
+It runs Google's MediaPipe gesture model on the Pi itself, about 45 ms a frame on a Pi 5, on a small 640×480 stream. It looks a few times a second, and faster once it sees a hand, so it costs about a third of one CPU core. Frames are never saved or sent anywhere. A sign has to be held for about half a second (a wave needs two swings), each sign has a short cooldown, and far-away or unsure hands are ignored, so people walking past don't set it off. It doesn't look while BMO is listening or thinking, and it lets go of the camera as soon as a selfie, a look or face recognition needs it.
+
+The model (8 MB) downloads to `data/models/` the first time. Turn gestures off with `"gestures_enabled": false`.
+
 ### Recognising people
 
 - **Face ID.** "Remember my face as Ahmad" takes 5 photos. BMO then recognises that face (OpenCV face detection with an LBPH recogniser) to greet people by name and to know who's talking when it can't tell from the voice.
@@ -151,10 +180,23 @@ BMO can run its own Instagram account:
 - It replies to new comments in character every 30 minutes.
 - Follower stats on request and in the HUD, and the account's QR code on screen.
 
+**Reels.** Say "make a reel" or "اعمل ريل" and BMO films one:
+
+1. A 3-2-1 countdown on its screen over a live preview, then 8 seconds of video with a REC badge.
+2. The vision model looks at the beginning, middle and end of the clip, and the brain writes a hook title, a one- or two-sentence voiceover about the people in it, and a caption with hashtags, in BMO's voice and in your language (Ammani Arabic, or English).
+3. BMO says the voiceover in its own voice (Fish for Arabic, Piper for English).
+4. ffmpeg edits a vertical 1080×1920 reel: the clip in the middle over a blurred copy of itself, the title at the top, the voiceover as big subtitles, and a gentle brightness lift when the room is dark.
+5. The reel plays on BMO's screen with its sound, and BMO asks "بدك أنزلها ع الإنستغرام؟".
+
+Nothing is posted until you say yes, or give a thumbs up (see [Gestures](#gestures)); only the owner's yes counts. Say nothing or "no" and the reel just stays in `data/reels/`, next to a `.json` with its title, voiceover and caption. Editing takes 15 to 20 seconds on a Pi 5. Posting goes through the same browser as the other posts (Instagram's web upload shares videos as reels), with instagrapi as the fallback. Without Instagram set up, BMO still makes and saves reels. Said no, then changed your mind? "انشر آخر ريل" / "post the last reel" offers the newest one again.
+
+**Selfies.** "نزل السيلفي رقم 15 ع الانستغرام" or "post my last selfie": BMO shows that selfie, fits it to a square, writes a caption from what's in the photo, reads it out and asks first, the same way as a reel.
+
 ### Fun
 
 - **Games.** "Let's play games" launches RetroArch fullscreen. BMO hides behind it and comes back the moment you quit.
 - **Lo-fi mode.** "Chill", "relax" or "study mode" streams lo-fi radio with a music face.
+- **Six seven.** Say "67", "six seven", "ستة سبعة", "سكس سفن" or "اعمل 67", and BMO does the 6-7 move: its arms come up on screen, palms up, bouncing like a scale with a 6 on one hand and a 7 on the other, while it says "سِكْس... سِفِن!" (or "Six... seven!" in English). In conversation mode it joins in whenever anyone in the room says it.
 - Jokes, facts, things to do when you're bored, and memes.
 
 ### Helpers
@@ -220,6 +262,25 @@ The TV skill finds the TV by itself too: when the router gives it a new address,
 
 BMO serves a small control page on port 8080 (`http://<pi-address>:8080`). It shows BMO's status and the current song, and lets you send a command or make BMO say something. The API endpoints `/api/command` and `/api/speak` need the `X-BMO-Token` header, which is the `api_token` from `config.json`, generated on the first start. `/api/status` is open.
 
+### Phone remote
+
+Say "show the remote" or "اعرض الريموت" and BMO puts a QR code on its screen. Anyone in the room scans it with their phone camera and gets a page (Arabic or English, with a switch) where they type their name and:
+
+- **Ask BMO**: BMO reads the question out ("سؤال من سارة: …") and answers it aloud, and the answer shows up on every phone.
+- **BMO, say this**: BMO reads the message out ("رسالة من عمر: …").
+- **Quick buttons**: a joke, a selfie (BMO counts down and takes it), a hello, or a face: happy, love, sad, angry, wow.
+
+The page shows what BMO is doing (listening, thinking, talking) and everything people sent, with BMO's replies. Messages wait their turn: BMO doesn't talk over itself or over someone speaking to it.
+
+It is safe to hand out at work:
+
+- Phones can only chat: no tools, so a phone can't touch the TV, PC, email, lights or power.
+- Swear words are refused, in Arabic and English, before BMO says anything, and the brain is told a guest typed it so it keeps the answer clean.
+- Each phone can send one message every 8 seconds, and at most 10 wait in line.
+- The link carries a key that changes every time BMO starts, so an old link stops working.
+
+The phone has to be on the same Wi-Fi as BMO. Turn the remote off with `"phone_remote": false`.
+
 ---
 
 ## Voice commands
@@ -233,6 +294,7 @@ The phrases below are examples, not a list to memorise. A few short ones ("pause
 | **Chat** | anything: "how are you?", "tell me a story", "هلا بيمو، وش مسوي اليوم؟" |
 | **BMO's day** | "how was your day?", "what did you do today?", "read me your diary", "what did you do yesterday?" |
 | **Quiet** | "quiet mode", "leave me alone", "be quiet for a while" (3 hours) · "you can talk again" |
+| **Conversation mode** | "وضع المحادثة", "خليك سامعني", "conversation mode", "keep listening" · "طفي وضع المحادثة", "ارجع لكلمة التنبيه", "stop conversation mode" |
 | **Interrupt** | "stop", "cancel", "be quiet", "shut up", or "hey bmo" while it's talking (on its own; "how do I stop procrastinating?" is a question) |
 | **Camera** | "what do you see?", "can you see me?", "what do I look like?", "read this", "look through your camera" |
 | **Roast** | "roast me", "roast my fit", "rate my outfit", "judge my look" |
@@ -245,8 +307,9 @@ The phrases below are examples, not a list to memorise. A few short ones ("pause
 | **TV** | "turn on the tv", "turn off the tv", "tv volume up", "mute the tv", "open Netflix on the tv", "search cat videos on youtube" |
 | **Spotify** | "play Daft Punk on spotify", "pause", "resume music", "next song", "previous song", "what is playing" |
 | **Home** | "turn on the living room light", "turn off the bedroom light" |
-| **Instagram** | "post on instagram", "post a story", "check instagram comments", "instagram followers", "show my instagram qr" |
-| **Fun** | "let's play games", "stop games", "chill" / "relax" (lo-fi), "stop relax", "show me a meme", "show me a meme about cats", "tell me a joke", "tell me a fact", "I'm bored" |
+| **Phone remote** | "show the remote", "phone remote", "اعرض الريموت", "كود الريموت" |
+| **Instagram** | "post on instagram", "post a story", "make a reel", "اعمل ريل", "post the last reel", "انشر آخر ريل", "نزل السيلفي رقم 15 ع الانستغرام", "check instagram comments", "instagram followers", "show my instagram qr" |
+| **Fun** | "let's play games", "stop games", "chill" / "relax" (lo-fi), "stop relax", "show me a meme", "show me a meme about cats", "tell me a joke", "tell me a fact", "I'm bored", "67" / "ستة سبعة" / "سكس سفن" |
 | **Helpers** | "weather in Riyadh", "latest news", "search for …", "set a timer for 10 minutes", "wake me up at 7", "remind me to call mom in 20 minutes", "what alarms do I have?", "cancel the morning alarm", "add a note to buy milk", "what's 15 times 37?" |
 | **Arabic** | "شغل التلفزيون", "طفي التلفزيون", "كم الساعة؟", "ذكرني أشرب موية بعد ساعة", or anything else in your own words |
 | **Self-coding** | "learn a new skill that …", "write a skill to …" |
@@ -406,9 +469,10 @@ It installs the system packages (PortAudio, ALSA, sox, ffmpeg, espeak), Piper an
 source venv/bin/activate
 pip install -r requirements.txt
 pip install openwakeword --no-deps
+pip install mediapipe --no-deps
 ```
 
-OpenWakeWord is installed without its dependencies on purpose, to avoid a `tflite-runtime` incompatibility with Python 3.13 on the Pi 5.
+OpenWakeWord is installed without its dependencies on purpose, to avoid a `tflite-runtime` incompatibility with Python 3.13 on the Pi 5. MediaPipe (for [gestures](#gestures)) is too: it asks for the desktop OpenCV, which clashes with the headless one BMO uses; the rest of what it needs is in `requirements.txt`.
 
 **4. Voices**
 
@@ -516,6 +580,9 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | `silence_duration` | `1.5` | Seconds of quiet before BMO decides you've finished |
 | `no_speech_timeout` | `3.5` | How long BMO listens when it can't clearly hear speech |
 | `max_record_seconds` | `25` | The longest a single recording can be |
+| `conversation_mode` | `false` | Start in [conversation mode](#conversation-mode-no-wake-word): answer without the wake word |
+| `conversation_timeout_minutes` | `10` | Back to the wake word after this long with nobody talking to BMO (`0` = never) |
+| `conversation_max_seconds` | `15` | The longest stretch of speech conversation mode records in one go |
 | `input_device` / `output_device` | auto | Part of the device name (e.g. `usb pnp`) or its number |
 | `input_sample_rate` | auto | Force a microphone sample rate |
 | `silence_threshold` | `0.006` | Only used if webrtcvad isn't installed |
@@ -553,6 +620,8 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | `voice_id_enabled` / `voice_id_threshold` | `true` / `0.65` | Voice recognition; higher is stricter |
 | `voice_id_owner` | — | Your name; locks risky commands to your voice |
 | `face_saturation_boost` / `face_brightness_boost` | `1.0` / `1.0` | Make the face colours pop on a dull screen |
+| `gestures_enabled` | `true` | Hand signs through the camera; see [Gestures](#gestures) |
+| `gesture_min_score` / `gesture_min_hand` | `0.55` / `0.08` | How sure the model must be, and the smallest hand it reacts to (share of the picture's height) |
 
 ### Inner life
 
@@ -590,6 +659,8 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 | `mcp_servers` | `{}` | MCP servers whose tools BMO can use; see [MCP servers](#mcp-servers) |
 | `mcp_max_result_chars` | `3000` | Longest tool output handed to the brain |
 | `api_token` | generated | Token for the web API |
+| `web_port` | `8080` | Port of the web control page and the phone remote |
+| `phone_remote` | `true` | The phone remote: a QR code on the screen, questions from phones; see [Phone remote](#phone-remote) |
 | `retroarch_bin` | `retroarch` | RetroArch command |
 | `led_enabled` + `led_*_pin` | `false`, 17 / 27 / 22 / 23 | Optional GPIO status LEDs |
 
@@ -640,6 +711,7 @@ Everything personal stays in `data/`, which is excluded from git.
 | `bmo_diary.json` | BMO's diary |
 | `alarms.json`, `reminders.json` | Saved alarms and reminders |
 | `ig_*.json`, `ig_tmp/` | Instagram session and history |
+| `reels/` | Reels BMO made, each with a `.json` of its title, voiceover and caption |
 | `cache/` | Pre-rendered sounds (for example the selfie countdown) |
 
 `config.json` (all keys and passwords) is excluded from git too. Use `config.example.json` as the template.
@@ -648,10 +720,13 @@ Everything personal stays in `data/`, which is excluded from git.
 - Recorded speech goes to Groq for speech-to-text.
 - Conversation text goes to Groq for the brain.
 - Arabic replies go to Fish Audio, or Groq, to be spoken.
-- Camera photos are sent only when you ask BMO to look ("what do you see", "read this", "roast me").
+- Camera photos are sent only when you ask BMO to look ("what do you see", "read this", "roast me"), and for a reel: three frames go to the vision model (Groq, or Gemini as backup), and the voiceover's text to Fish Audio. A reel only goes to Instagram after you say yes.
+- Questions typed on the phone remote go to the brain, like spoken ones. The remote's page and messages stay on your Wi-Fi.
+- While [conversation mode](#conversation-mode-no-wake-word) is on, anything said near BMO goes to Groq for speech-to-text, and its text gets the short "was this for BMO?" check, even when the answer is no. Turn it off (or let it time out) when people want privacy.
 
 **What stays on the Pi:**
 - The camera glances for greetings, and face recognition. Each glance overwrites the last one in `/tmp`.
+- Gesture recognition. Its frames are only held in memory.
 - Voice recognition, the inner life, the diary, and the recall memory, which uses local Ollama embeddings.
 
 ---
@@ -665,7 +740,10 @@ bmo/
   brain.py                  Speech-to-text, the brain (Groq / Ollama), voices, memory
   life.py                   Inner life: needs, moods, things BMO does on its own, diary
   vad.py                    Speech endpointing (started talking? finished?)
+  conversation.py           Conversation mode: speech as the trigger, "was it for BMO?"
   camera.py                 Shared camera access, one user at a time
+  gestures.py               Hand signs through the camera (MediaPipe)
+  reels.py                  Reels: film, write, voice, edit, preview, post after a yes
   face_id.py                Face recognition
   voiceprint.py             Voice recognition
   journal.py                Nightly check-in and mood journal
@@ -682,6 +760,7 @@ bmo/
   mcp_servers/gmail.py      BMO's own read-only Gmail MCP server
   mcp_servers/smarthome.py  Smart-home MCP server that finds devices by itself
   app.py                    Web control page and API (port 8080)
+  remote.py                 Phone remote: QR code, messages from phones, swear filter
   config.py                 Default settings
   paths.py                  Every file path in one place
   skills/
@@ -701,7 +780,7 @@ download_arabic_voice.sh    Downloads the offline Arabic voice
 wakeword/                   Wake word models ("hey bmo")
 assets/                     Face detection model
 sounds/                     Chimes
-web/                        Control page
+web/                        Control page, and remote.html for the phone remote
 docs/images/                Pictures for this README
 dynamic_skills/             Skills BMO wrote for itself
 tests/                      test_offline.py (no internet needed) and run_brain_corpus.py,
@@ -737,6 +816,12 @@ Your voice wasn't recognised this time (a cold, a noisy room). Say it again clos
 
 **The log shows `onnxruntime … Failed to detect devices under /sys/class/drm`.**
 Harmless. ONNX Runtime looks for a GPU the Pi doesn't have.
+
+**Conversation mode answers things that weren't for it, or ignores you.**
+Every decision is logged: `[CONVO] For BMO (0.21s): …` or `[CONVO] Not for BMO (0.28s): …`. When it ignores you, say its name in the sentence ("بيمو، …"), which always counts. When it answers the room, keep it for one-on-one chats and turn it off in a busy room.
+
+**"BMO is already running (process N)."**
+Only one BMO can run at a time: two would fight over the mic, the camera and port 8080. Stop the other one with `kill N`, or close its window.
 
 **"Camera busy — skipped."**
 Something else was using the camera at that moment. BMO's camera features take turns and retry.

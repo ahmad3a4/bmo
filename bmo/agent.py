@@ -9,6 +9,7 @@ Usage:
   python aria.py --test       # self-test and exit
 """
 import os, sys, re, json, random, wave, time, threading, traceback, argparse, subprocess, glob, shutil
+import collections
 import sounddevice as sd
 import numpy as np
 try:
@@ -242,11 +243,14 @@ class SoundFX:
         base = PROJECT_ROOT
         self._paths = {k: os.path.join(base, v) for k, v in self.SOUNDS.items()}
 
+    last_play = 0.0   # conversation mode doesn't take BMO's own chimes for speech
+
     def play(self, name):
         if not self.enabled:
             return
         path = self._paths.get(name)
         if path and os.path.exists(path):
+            self.last_play = time.time()
             try:
                 p = subprocess.Popen(["aplay", "-q", path],
                                      stdout=subprocess.DEVNULL,
@@ -285,7 +289,7 @@ PRIVILEGED_ACTIONS = {
     "pc_set_volume", "pc_top_processes", "pc_screenshot", "pc_read_clipboard",
     "pc_playtime", "pc_gpu_temp",                         # remote PC control
     "mcp_call",                                           # MCP servers: the owner's accounts
-    "ig_post", "ig_story",                                # Instagram posting
+    "ig_post", "ig_story", "post_reel", "post_photo_file", # Instagram posting
 }
 
 # ─── ARIA Agent ───────────────────────────────────────────────────────────────
@@ -296,6 +300,11 @@ class ARIAAgent:
         self.stop_tts    = threading.Event()
         self.ptt_ev      = threading.Event()
         self.recording   = threading.Event()
+        # Gestures: a wave wakes BMO, a thumbs up/down answers "are you sure?".
+        self._gesture_ev    = threading.Event()   # wakes _wait_for_trigger
+        self._gesture_reply = None                # "yes" / "no", taken by the main loop
+        self._stop_recording = threading.Event()
+        self.gestures = None
         self.interrupted = threading.Event()
         self._exiting    = False
         self._tts_q      = []
@@ -342,6 +351,18 @@ class ARIAAgent:
         # MCP servers from config.json: their tools join the brain's own.
         self.mcp = MCPHub(CFG.get("mcp_servers"), CFG.get("mcp_max_result_chars", 3000))
         self.skills.mcp = self.mcp if self.mcp.enabled else None
+        # Phones in the room send BMO questions through a QR code on its screen.
+        self.remote = None
+        if CFG.get("phone_remote", True):
+            from bmo.remote import PhoneRemote
+            self.remote = PhoneRemote(self, port=CFG.get("web_port", 8080), cfg=CFG)
+            print(f"[REMOTE] Phone remote: {self.remote.url()}", flush=True)
+        self.skills.remote = self.remote
+        # Reels: film, edit, preview, and post only after a yes.
+        from bmo.reels import ReelMaker
+        self.reels = ReelMaker(self, CFG)
+        self.skills.reels = self.reels
+        self._last_voice_name = None
         self.skills.set_brain(self.ai)   # expose brain for "brain status" command
         self.alarms = AlarmManager(speak_cb=self.enqueue)
         self.skills.set_alarms(self.alarms)
@@ -364,6 +385,15 @@ class ARIAAgent:
 
         # One-shot: after BMO asks something on its own, listen once without the wake word.
         self._listen_for_reply = False
+        # Conversation mode: BMO answers speech without the wake word (bmo/conversation.py).
+        from bmo.conversation import ConversationMode
+        self.convo = ConversationMode(CFG)
+        self.skills.convo = self.convo
+        self.skills.six_seven = self._six_seven   # the 6-7 meme: face animation + line
+        self._last_tts_end = 0.0                       # when BMO last stopped talking
+        self._last_said = collections.deque(maxlen=3)  # ...and what it said
+        self._voice = None             # a recording conversation mode caught: (audio, sr)
+        self._voice_addressed = False  # the wake word was heard in it
         # From _record(): "strong" / "weak" / "none" per the VAD, None if it isn't available.
         self._last_rec_evidence = None
 
@@ -396,7 +426,7 @@ class ARIAAgent:
         self.instagram = None
         if HAS_INSTAGRAM:
             try:
-                self.instagram = InstagramScheduler(CFG, speak_cb=self.enqueue if CFG.get("instagram_announce", True) else None)
+                self.instagram = InstagramScheduler(CFG, speak_cb=self._say_result if CFG.get("instagram_announce", True) else None)
                 self.skills.set_instagram(self.instagram)
                 print("[BMO] Instagram scheduler active.", flush=True)
             except Exception as e:
@@ -459,10 +489,22 @@ class ARIAAgent:
         threading.Thread(target=self._tts_worker, daemon=True).start()
         threading.Thread(target=self._main_loop,  daemon=True).start()
 
+        # ── Gestures: hand signs through the camera ──────────────────────
+        if CFG.get("gestures_enabled", True):
+            try:
+                from bmo.camera import has_camera
+                if has_camera():
+                    from bmo.gestures import GestureWatcher
+                    self.gestures = GestureWatcher(self._on_gesture, self._gesture_should_look,
+                                                   min_score=CFG.get("gesture_min_score", 0.55),
+                                                   min_hand=CFG.get("gesture_min_hand", 0.08))
+            except Exception as e:
+                print(f"[GESTURE] Off: {e}", flush=True)
+
         # ── BMO Web App API ───────────────────────────────────────────────
         try:
             from bmo.app import start_bmo_app
-            start_bmo_app(self)
+            start_bmo_app(self, CFG.get("web_port", 8080))
         except Exception as e:
             print(f"[API] Failed to start BMO Web App: {e}")
 
@@ -772,6 +814,99 @@ class ARIAAgent:
         print("[REC] No speech heard — back to idle.", flush=True)
         self._set_state(S.IDLE, "No speech detected.")
 
+    # ─── Gestures ────────────────────────────────────────────────────────────
+    _LOVE_BACK = {"amman": ["وأنا كمان بحبك كتير!", "يا عمري! بحبك أكتر!"],
+                  "saudi": ["وأنا بعد أحبك واجد!", "يا بعد قلبي! أحبك أكثر!"],
+                  "english": ["I love you too!", "Aww, love you more!"]}
+
+    # ─── The 6-7 meme ────────────────────────────────────────────────────────
+    # Arabic in Arabic letters: the Arabic voices (Fish, and the offline Piper) read
+    # it right; "Six seven" in Latin letters would trip the offline one.
+    _SIX_SEVEN = {"arabic": ["سِكْس... سِفِن!", "سِكْس سِفِن! سِكْس سِفِن!", "سِكْسْ... سِفِنْ! يَلّا مَعي!"],
+                  "english": ["Six... seven!", "Six seven! Six seven!", "SIX... SEVEN!"]}
+
+    def _six_seven(self, act):
+        """BMO does the 6-7 move on its face and says it."""
+        if self._bmo_faces:
+            self._bmo_faces.six_seven(4.5)
+        arabic = act.get("lang") == "ar" or self._language == "arabic"
+        print("[67] Six seven!", flush=True)
+        return random.choice(self._SIX_SEVEN["arabic" if arabic else "english"])
+
+    def _say_result(self, text):
+        """Say an English result line, in Arabic when that's BMO's language."""
+        if self._language == "arabic":
+            text = arabic_result(text, CFG.get("arabic_dialect", "saudi"))
+        self.enqueue(text)
+
+    def _gesture_should_look(self):
+        """Look only when a gesture could do something (saves the CPU for listening)."""
+        if self.state == S.WARMUP:
+            return False
+        return (bool(self._pending_confirm) or not self._tts_idle()
+                or (self.state == S.IDLE and not self.recording.is_set()))
+
+    def _on_gesture(self, g):
+        """A hand sign from the camera (on its own thread)."""
+        arabic = self._language == "arabic"
+        dialect = CFG.get("arabic_dialect", "saudi")
+        talking = not self._tts_idle()
+        if g == "palm":
+            if talking:
+                self._do_interrupt()       # ✋ stop talking
+            return
+        if g in ("thumb_up", "thumb_down"):
+            pending = self._pending_confirm
+            if pending and time.time() < pending["until"]:
+                # The main loop does it, just like a spoken yes/no.
+                self._gesture_reply = "yes" if g == "thumb_up" else "no"
+                self._listen_for_reply = False
+                self._stop_recording.set()
+                self._gesture_ev.set()
+                return
+            if not talking and self.state == S.IDLE and self._bmo_faces:
+                self._bmo_faces.set_emotion("happy" if g == "thumb_up" else "sad")
+            return
+        if talking or self.state != S.IDLE or self.recording.is_set() or self._pending_confirm:
+            return
+        if g == "wave":
+            self._gesture_ev.set()       # BMO listens, as if it heard "hey BMO"
+        elif g == "victory":
+            act = {"action": "take_selfie"}
+            if arabic:
+                act.update(lang="ar", dialect=dialect)
+            self._run_action(act, "selfie")
+            if self.state == S.THINK:
+                self._set_state(S.IDLE, "Selfie done.")
+        elif g == "love":
+            if self._bmo_faces:
+                self._bmo_faces.set_emotion("in_love")
+            self.enqueue(random.choice(self._LOVE_BACK[dialect if arabic and dialect in self._LOVE_BACK
+                                                       else "english"]))
+
+    def _gesture_trigger(self):
+        """What woke _wait_for_trigger: a wave (listen) or a thumbs answer."""
+        self._gesture_ev.clear()
+        if self._gesture_reply:
+            return "GESTURE_REPLY"
+        self._listen_for_reply = False
+        if self._bmo_faces:
+            self._bmo_faces.set_emotion("happy")
+        return "WAVE"
+
+    def _take_gesture_reply(self):
+        """A thumbs up/down answered "are you sure?": do what a spoken yes/no does.
+        Returns whether BMO was interrupted while saying the result."""
+        word, self._gesture_reply = self._gesture_reply, None
+        self._gesture_ev.clear()
+        pending = self._pending_confirm
+        print(f"[GESTURE] Thumbs {'up' if word == 'yes' else 'down'} → {word}", flush=True)
+        if word and pending:
+            self._answer_confirm(word, pending["text"], pending.get("who"))
+        interrupted = self._wait_tts()
+        self._maybe_power_off()
+        return interrupted
+
     # ─── Inner life callbacks ────────────────────────────────────────────────
     def _life_can_speak(self):
         if self.state != S.IDLE or not self._tts_idle() or self.recording.is_set():
@@ -846,7 +981,8 @@ class ARIAAgent:
             if arabic:   # the answer after "yes" is worded in Arabic too
                 act = dict(act, lang="ar", dialect=CFG.get("arabic_dialect", "saudi"))
         if ask:
-            self._pending_confirm = {"act": act, "until": time.time() + 45, "text": user_text}
+            self._pending_confirm = {"act": act, "until": time.time() + 45, "text": user_text,
+                                     "who": voice_name}
             self.enqueue(ask[1 if arabic else 0])
             self._listen_for_reply = True
             return ("BMO asked them to confirm and will do it if they say yes. "
@@ -889,7 +1025,9 @@ class ARIAAgent:
             self._run_action(act, pending["text"])
             return True
         if NO.match(low):
-            self.enqueue(random.choice(["Okay, I won't.", "Cancelled!", "Phew. Okay, never mind."]))
+            self.enqueue(random.choice(["تمام، ما رح أعملها.", "لغيتها!", "ماشي، انسى الموضوع."]
+                                       if getattr(self, "_language", "") == "arabic" else
+                                       ["Okay, I won't.", "Cancelled!", "Phew. Okay, never mind."]))
             return True
         return False  # they said something else: treat it as a new request
 
@@ -969,6 +1107,11 @@ class ARIAAgent:
                     _audio_started.set()   # fire lip driver exactly when audio starts
 
                 self.voice.say(clean_txt, self.stop_tts, on_start=on_start)
+                # Before busy clears: conversation mode reads these the moment BMO is quiet.
+                if time.time() - self._last_tts_end > 3:
+                    self._last_said.clear()     # a new reply, not the rest of the last one
+                self._last_said.append(strip_speech_tags(clean_txt))
+                self._last_tts_end = time.time()
                 self._tts_busy.clear()
                 _lip_stop.set()  # stop lip driver
 
@@ -981,8 +1124,7 @@ class ARIAAgent:
                 if not self._tts_q:
                     if self._bmo_faces:
                         self._bmo_faces.set_emotion("idle")
-                    self._set_state(S.IDLE,
-                                    f"Say '{CFG.get('wake_word_model','alexa')}' to wake me.")
+                    self._set_state(S.IDLE, self._idle_status(CFG.get("wake_word_model", "alexa")))
 
             else:
                 # Block here until enqueue() fires _tts_ready — zero CPU, zero delay
@@ -1054,16 +1196,21 @@ class ARIAAgent:
     # ─── Wake word detection ────────────────────────────────────────────────
     def _wait_for_trigger(self):
         ww_name = CFG.get("wake_word_model", "alexa")
-        self._set_state(S.IDLE, f"Listening for '{ww_name}'...")
+        self._set_state(S.IDLE, self._idle_status(ww_name))
         self.ptt_ev.clear()
+        self._voice, self._voice_addressed = None, False
         if self.oww:
             self.oww.reset()
 
-        if not self.oww:
+        if not self.oww and not self.convo.on:
             while True:
                 if self._listen_for_reply and self._tts_idle():
                     self._listen_for_reply = False
                     return "REPLY"
+                if self._gesture_ev.is_set():
+                    return self._gesture_trigger()
+                if self.convo.on:
+                    break   # the mic loop below listens for speech
                 if self.ptt_ev.wait(timeout=0.5):
                     self.ptt_ev.clear()
                     self._listen_for_reply = False
@@ -1077,12 +1224,15 @@ class ARIAAgent:
         thresh     = CFG.get("wake_threshold", 0.5)
         thresh_tts = CFG.get("wake_threshold_during_tts", 0.6)
         last_tts   = 0.0  # BMO also talks while idle: alarms, check-ins, its inner life
+        catcher    = None  # conversation mode's speech finder
+        held       = None  # why conversation mode can't listen right now (logged once)
 
         try:
             with sd.InputStream(samplerate=in_sr, channels=1, dtype="int16",
                                  blocksize=in_chunk, device=in_dev) as stream:
                 while True:
-                    if self._listen_for_reply and self._tts_idle():
+                    capturing = bool(catcher and catcher.capturing)
+                    if self._listen_for_reply and self._tts_idle() and not capturing:
                         # BMO just asked something on its own — listen once for
                         # the answer, no wake word needed.
                         self._listen_for_reply = False
@@ -1091,10 +1241,16 @@ class ARIAAgent:
                         self.ptt_ev.clear()
                         self._listen_for_reply = False
                         return "PTT"
+                    if self._gesture_ev.is_set():
+                        return self._gesture_trigger()
+                    if self.convo.expired() and self._tts_idle() and not capturing:
+                        self._say_result(self.convo.turn_off(timed_out=True))
+                        self._set_state(S.IDLE, self._idle_status(ww_name))
                     data, _ = stream.read(in_chunk)
-                    audio   = np.frombuffer(data, dtype=np.int16)
-                    if audio.ndim > 1:
-                        audio = audio.flatten()
+                    raw = np.frombuffer(data, dtype=np.int16)
+                    if raw.ndim > 1:
+                        raw = raw.flatten()
+                    audio = raw
                     # Downsample to 16kHz if needed
                     if in_sr != SR:
                         step  = len(audio) / CHUNK
@@ -1104,32 +1260,134 @@ class ARIAAgent:
                     speaking = not self._tts_idle()
                     if speaking:
                         last_tts = time.time()
-                    elif last_tts and time.time() - last_tts > 1.0:
+                    elif last_tts and time.time() - last_tts > 1.0 and self.oww:
                         # BMO's own voice lingers in the wake model's window right
                         # after it stops; flush it before going back to sensitive.
                         self.oww.reset()
                         last_tts = 0.0
                     cur_thresh = thresh_tts if last_tts else thresh
 
-                    if np.max(np.abs(audio)) > 20:
+                    # ── Conversation mode: speech itself is the trigger ──
+                    if self.convo.on:
+                        if catcher is None:
+                            from bmo.conversation import SpeechCatcher
+                            catcher = SpeechCatcher(in_sr, silence_s=CFG.get("silence_duration", 1.0),
+                                                    max_s=self.convo.max_seconds)
+                        why = self._convo_hold(speaking)
+                        if why:
+                            if catcher.capturing:
+                                self._set_state(S.IDLE, self._idle_status(ww_name))
+                            catcher.reset()
+                            if why != held and why != "talking":
+                                print(f"[CONVO] Not listening: {why}.", flush=True)
+                            held = why
+                        else:
+                            if held and held != "talking":
+                                print("[CONVO] Listening again.", flush=True)
+                            held = None
+                            event = catcher.feed(raw, audio)
+                            if event == "start":
+                                self._set_state(S.LISTEN, "Listening...")
+                            elif event == "done":
+                                if catcher.full and self._spotify_playing:
+                                    # 15 s of "speech" with no pause while music plays: the song.
+                                    print("[CONVO] Sound without a pause while music plays: "
+                                          "a song, not someone talking.", flush=True)
+                                    catcher.reset()
+                                    self._set_state(S.IDLE, self._idle_status(ww_name))
+                                elif catcher.voiced_seconds >= catcher.MIN_VOICED_S:
+                                    print(f"[CONVO] Heard {catcher.voiced_seconds:.1f}s of speech.", flush=True)
+                                    self._voice = (catcher.take(), in_sr)
+                                    self._listen_for_reply = False
+                                    return "VOICE"
+                                catcher.reset()   # a cough or a laugh
+                                self._set_state(S.IDLE, self._idle_status(ww_name))
+                    elif catcher is not None:
+                        catcher = None
+                        self._set_state(S.IDLE, self._idle_status(ww_name))
+
+                    if self.oww and np.max(np.abs(audio)) > 20:
                         self.oww.predict(audio)
+                        woke = None
                         for m in self.oww.prediction_buffer:
                             score = list(self.oww.prediction_buffer[m])[-1]
                             if score > cur_thresh:
-                                print(f"\n[WAKE] '{m}' score={score:.2f}",
-                                      flush=True)
-                                self.oww.reset()
-                                if speaking:
-                                    self._stop_speaking()
-                                self._listen_for_reply = False
-                                return "WAKE"
+                                woke = (m, score)
+                                break
+                        if woke:
+                            print(f"\n[WAKE] '{woke[0]}' score={woke[1]:.2f}", flush=True)
+                            self.oww.reset()
+                            if catcher and catcher.capturing:
+                                # Said inside speech conversation mode is already
+                                # recording: keep recording, it's for BMO.
+                                self._voice_addressed = True
+                                continue
+                            if speaking:
+                                self._stop_speaking()
+                            self._listen_for_reply = False
+                            return "WAKE"
         except Exception as e:
             print(f"[WAKE] Stream error: {e}", flush=True)
             self.ptt_ev.wait()
             return "PTT"
 
+    def _idle_status(self, ww_name):
+        if self.convo.on:
+            return self.convo.status(self._language)
+        return f"Listening for '{ww_name}'..."
+
+    def _convo_hold(self, speaking):
+        """Why conversation mode can't take speech right now, or None."""
+        now = time.time()
+        if speaking or now - self._last_tts_end < 0.5 or now - self.sfx.last_play < 0.4:
+            return "talking"         # BMO's own voice and chimes
+        if self.recording.is_set():
+            return "push-to-talk"
+        # Not Spotify: BMO has no Spotify speaker of its own, so the music plays on
+        # the PC, a phone or the TV, often too far away for the mic to hear. The mic
+        # decides instead (a song caught in the room is dropped below).
+        if self._ambient and self._ambient.is_active():
+            return "relax mode is on"
+        if getattr(self.reels, "busy", False):
+            return "making a reel"
+        games = getattr(self.skills, "games", None)
+        if games and getattr(games, "running", False):
+            return "a game is running"
+        return None
+
+    def _save_voice(self):
+        """Write what conversation mode caught to the recording file."""
+        audio, sr = self._voice
+        self._voice = None
+        if audio is None or not len(audio):
+            return None
+        pcm = (np.clip(np.nan_to_num(audio.flatten()), -1.0, 1.0) * 32767).astype(np.int16)
+        with wave.open(TMP_WAV, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(sr)
+            wf.writeframes(pcm.tobytes())
+        self._last_rec_evidence = "strong"
+        self._set_state(S.THINK, "Thinking...")
+        return TMP_WAV
+
+    def _overheard_for_me(self, user_text):
+        """Conversation mode heard this without the wake word: was it said to BMO?"""
+        from bmo.conversation import for_bmo
+        since = time.time() - self._last_tts_end if self._last_tts_end else None
+        groq = getattr(self.ai, "groq", None)
+
+        def ask(messages):
+            return groq.complete(messages, max_tokens=300, temperature=0.0, timeout=8) if groq else None
+
+        t0 = time.time()
+        yes = for_bmo(user_text, since, " ".join(self._last_said), ask)
+        print(f"[CONVO] {'For BMO' if yes else 'Not for BMO'} ({time.time() - t0:.2f}s): {user_text}", flush=True)
+        return yes
+
     # ─── Recording ──────────────────────────────────────────────────────────
     def _record(self, ptt=False):
+        self._stop_recording.clear()
         self._set_state(S.LISTEN, "Listening...")
         self.sfx.play("wake")
         # No sleep — start recording immediately for faster response
@@ -1186,7 +1444,7 @@ class ARIAAgent:
                 vols = []
                 with sd.InputStream(samplerate=sr, channels=1, callback=cb,
                                     device=in_dev, blocksize=chunk_sz):
-                    while not done and rec_cnt < n_max:
+                    while not done and rec_cnt < n_max and not self._stop_recording.is_set():
                         # Calculate volume for logging (callback already does it but we want to see it)
                         if buf:
                             latest = buf[-1]
@@ -1259,14 +1517,24 @@ class ARIAAgent:
                     self.interrupted.clear()
                 else:
                     src = self._wait_for_trigger()
-                    if HAS_MEDIA and getattr(self.skills, "media", None):
+                    # (Overheard speech may not be for BMO: the QR code or photo
+                    # on screen stays until BMO knows it is.)
+                    if HAS_MEDIA and getattr(self.skills, "media", None) and src != "VOICE":
                         self.skills.media.clear()
                     if self.interrupted.is_set():
                         self.interrupted.clear()
                         continue
 
+                if src == "GESTURE_REPLY" or self._gesture_reply:
+                    skip_trigger = self._take_gesture_reply()
+                    continue
 
-                wav = self._record(ptt=(src == "PTT"))
+                # Conversation mode already recorded it; otherwise listen now.
+                wav = self._save_voice() if src == "VOICE" else self._record(ptt=(src == "PTT"))
+                overheard = src == "VOICE" and not self._voice_addressed
+                if self._gesture_reply:   # a thumbs up/down came while BMO listened
+                    skip_trigger = self._take_gesture_reply()
+                    continue
                 if not wav:
                     self._set_state(S.IDLE, "No audio detected.")
                     continue
@@ -1288,7 +1556,9 @@ class ARIAAgent:
 
                 _face_box = {}
                 def _face_worker():
-                    _face_box["name"] = self.faceid.identify()
+                    # Not for every word overheard in the room: it takes the camera.
+                    if not overheard:
+                        _face_box["name"] = self.faceid.identify()
                 _face_thread = threading.Thread(target=_face_worker, daemon=True)
                 _face_thread.start()
 
@@ -1300,20 +1570,32 @@ class ARIAAgent:
                 # Voice ID wins when both fire — it's cheaper and already
                 # proven out; face ID just fills in when the voice is unknown.
                 voice_name   = _speaker_box.get("name")
+                self._last_voice_name = voice_name   # who asked (a reel offers to post later)
                 speaker_name = voice_name or _face_box.get("name")
                 if user_text and not re.search(r"[^\W_]", user_text):
                     user_text = ""  # punctuation only, e.g. "." from noise
-                if user_text and faint and is_whisper_phantom(user_text):
+                if user_text and (faint or overheard) and is_whisper_phantom(user_text):
                     print(f"[STT] Ignoring '{user_text}': what Whisper hears in silence.", flush=True)
                     user_text = ""
                 if not user_text:
-                    if faint:
+                    if faint or overheard:
                         self._no_speech(src)
                     else:
                         self.enqueue("ما سمعت إشي، احكيها كمان مرة." if self._language == "arabic"
                                      else "I did not detect any speech. Please repeat.")
                         skip_trigger = self._wait_tts()
                     continue
+
+                # ── Conversation mode: words overheard without the wake word ──
+                # Someone in the room said "six seven": BMO joins in, no questions asked.
+                joins_in = (match_fast(user_text) or {}).get("action") == "six_seven"
+                if overheard and not joins_in and not self._overheard_for_me(user_text):
+                    self._set_state(S.IDLE, self._idle_status(CFG.get("wake_word_model", "alexa")))
+                    continue
+                if src == "VOICE" and HAS_MEDIA and getattr(self.skills, "media", None):
+                    self.skills.media.clear()   # it is for BMO after all
+                if self.convo.on:
+                    self.convo.touch()   # someone is talking to BMO: stay in conversation mode
 
                 print(f"[USER] {user_text}" + (f" (speaker: {speaker_name})" if speaker_name else ""), flush=True)
                 self.interrupted.clear()
@@ -1585,48 +1867,7 @@ class ARIAAgent:
                     self._maybe_power_off()
                     continue
 
-                # Clean the reply so Piper TTS can speak the whole thought without breaking 
-                safe_reply = reply.replace("'", "").replace("<think>", "").replace("</think>", "")
-                if is_arabic_text(safe_reply):
-                    # Defensive net: if the model still slips a Latin-script name into
-                    # an Arabic sentence despite the persona instruction, fix it up so
-                    # it doesn't sound (or synthesize) wrong.
-                    for latin, arabic in (("Ahmed", "أحمد"), ("Ahmad", "أحمد")):
-                        safe_reply = safe_reply.replace(latin, arabic)
-                else:
-                    safe_reply = safe_reply.replace("Ahmed", "Ahmad")
-                
-                # Extract emotion tag if present — but never overwrite 'rude'
-                extracted_emotion = None
-                for tag in ["[HAPPY]", "[SAD]", "[ANGRY]", "[EXCITED]", "[CONFUSED]", "[LAUGH]", "[IN_LOVE]"]:
-                    if tag in safe_reply:
-                        extracted_emotion = tag.strip("[]").lower()
-                        safe_reply = safe_reply.replace(tag, "")
-
-                cur_em = self._bmo_faces._emotion if self._bmo_faces else None
-                if extracted_emotion and self._bmo_faces and cur_em != "rude":
-                    self._bmo_faces.set_emotion(extracted_emotion)
-
-                
-                # Split long responses into sentences so TTS doesn't drop anything after newlines
-                # Also filter out bare emotion words (LLM sometimes outputs "LAUGH\n" with no brackets)
-                _BARE_EMOTION_WORDS = {
-                    "laugh", "lol", "haha", "happy", "sad", "angry", "excited",
-                    "confused", "in_love", "love", "meme", "sleep", "music",
-                    "calm", "sarcasm", "sarcastic", "shocked", "surprise",
-                }
-                if reply_arabic and self.diacritizer and not self._fish_arabic:
-                    safe_reply = self.diacritizer(safe_reply) or safe_reply
-                sentences = [s.strip() for s in re.split(r'(?<=[.!?؟])\s+|\n+', safe_reply) if s.strip()]
-                sentences = [s for s in sentences
-                             if s.lower().strip(".,!?; ") not in _BARE_EMOTION_WORDS]
-                if reply_arabic and self._fish_arabic and sentences:
-                    # One request: no gap between sentences, and the tone carries through.
-                    self.enqueue(" ".join(sentences))
-                else:
-                    for s in sentences:
-                        self.enqueue(s)
-
+                self.speak_reply(reply, reply_arabic)
 
                 skip_trigger = self._wait_tts()
                 self.sfx.play("done")
@@ -1637,6 +1878,51 @@ class ARIAAgent:
                 self._set_state(S.ERROR, f"Error: {str(e)[:40]}")
                 self.sfx.play("error")
                 time.sleep(2)
+
+    _BARE_EMOTION_WORDS = {
+        "laugh", "lol", "haha", "happy", "sad", "angry", "excited",
+        "confused", "in_love", "love", "meme", "sleep", "music",
+        "calm", "sarcasm", "sarcastic", "shocked", "surprise",
+    }
+
+    def speak_reply(self, reply, arabic):
+        """Say a brain reply: emotion tag to the face, the rest to the voice.
+        Used for spoken turns and for questions from the phone remote."""
+        # Clean the reply so the voice can speak the whole thought without breaking
+        safe_reply = reply.replace("'", "").replace("<think>", "").replace("</think>", "")
+        if is_arabic_text(safe_reply):
+            # Defensive net: if the model still slips a Latin-script name into
+            # an Arabic sentence despite the persona instruction, fix it up so
+            # it doesn't sound (or synthesize) wrong.
+            for latin, arab in (("Ahmed", "أحمد"), ("Ahmad", "أحمد")):
+                safe_reply = safe_reply.replace(latin, arab)
+        else:
+            safe_reply = safe_reply.replace("Ahmed", "Ahmad")
+
+        # Extract emotion tag if present — but never overwrite 'rude'
+        extracted_emotion = None
+        for tag in ["[HAPPY]", "[SAD]", "[ANGRY]", "[EXCITED]", "[CONFUSED]", "[LAUGH]", "[IN_LOVE]"]:
+            if tag in safe_reply:
+                extracted_emotion = tag.strip("[]").lower()
+                safe_reply = safe_reply.replace(tag, "")
+        cur_em = self._bmo_faces._emotion if self._bmo_faces else None
+        if extracted_emotion and self._bmo_faces and cur_em != "rude":
+            self._bmo_faces.set_emotion(extracted_emotion)
+
+        # Split long responses into sentences so TTS doesn't drop anything after newlines.
+        # Also filter out bare emotion words (the model sometimes writes "LAUGH" alone).
+        if arabic and self.diacritizer and not self._fish_arabic:
+            safe_reply = self.diacritizer(safe_reply) or safe_reply
+        sentences = [s.strip() for s in re.split(r'(?<=[.!?؟])\s+|\n+', safe_reply) if s.strip()]
+        sentences = [s for s in sentences
+                     if s.lower().strip(".,!?; ") not in self._BARE_EMOTION_WORDS]
+        if arabic and self._fish_arabic and sentences:
+            # One request: no gap between sentences, and the tone carries through.
+            self.enqueue(" ".join(sentences))
+        else:
+            for s in sentences:
+                self.enqueue(s)
+        return extracted_emotion
 
     def _may_learn(self, speaker_name):
         """Learn facts from this speaker? Yes for the owner (by voice or face),
@@ -1670,6 +1956,8 @@ class ARIAAgent:
             return
         self._exiting = True
         self.alarms.stop()
+        if self.gestures:
+            self.gestures.stop()
         self.led.off()
         # Stop piper + any active audio BEFORE exit to prevent ALSA crash
         try:

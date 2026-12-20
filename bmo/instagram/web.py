@@ -20,6 +20,12 @@ from datetime import datetime
 
 from bmo.paths import IG_COOKIES_FILE as COOKIES_FILE, IG_TMP_DIR as _IG_TMP_DIR
 
+SYSTEM_CHROMIUM = "/usr/bin/chromium"
+# The caption box: "Write a caption...", later "Add a caption...".
+CAPTION_BOX = ("div[aria-label='Write a caption...'], div[aria-label='Add a caption...'], "
+               "div[aria-label*='caption' i][contenteditable='true'], "
+               "div[contenteditable='true'][role='textbox']")
+
 try:
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
     HAS_PLAYWRIGHT = True
@@ -61,8 +67,12 @@ class InstagramWebPoster:
             # Use a real Android device fingerprint — Instagram barely detects this
             device = self._pw.devices["Pixel 5"]
 
+            # Playwright's own Chromium can't decode H.264, and Instagram's uploader reads
+            # the video in the browser: videos go through the system Chromium, which can.
+            exe = SYSTEM_CHROMIUM if getattr(self, "_need_video", False) and os.path.exists(SYSTEM_CHROMIUM) else None
             self._browser = self._pw.chromium.launch(
                 headless=self.headless,
+                executable_path=exe,
                 args=[
                     "--no-sandbox",
                     "--disable-dev-shm-usage",
@@ -145,11 +155,12 @@ class InstagramWebPoster:
             if "accounts/login" in self._page.url:
                 return False
 
-            # If we see a login button, we are NOT logged in
-            if self._page.locator("button:has-text('Log in')").count() > 0:
-                return False
-            if self._page.locator("text='Log in'").count() > 0:
-                return False
+            # Anything from a sign-in screen means we're NOT logged in. Newer Instagram
+            # shows "Continue as <name>" / "Use another profile" with no "Log in" button.
+            for sel in ("button:has-text('Log in')", "text='Log in'", "text='Use another profile'",
+                        "text='Create new account'", "input[name='password']"):
+                if self._page.locator(sel).count() > 0:
+                    return False
 
             return True
         except Exception as e:
@@ -383,6 +394,10 @@ class InstagramWebPoster:
             # still be perfectly good, so don't delete them or attempt a
             # fresh automated login (which Instagram is likely to challenge).
             print("[INSTAGRAM-WEB] Could not verify session — leaving cookies in place, try again shortly.", flush=True)
+        elif time.time() - getattr(self, "_login_failed_at", 0) < 6 * 3600:
+            # A password login failed lately: trying again every few minutes (the comment
+            # replier runs often) only makes Instagram suspicious.
+            print("[INSTAGRAM-WEB] Logged out, and the last login attempt failed; not retrying yet.", flush=True)
         else:
             print("[INSTAGRAM-WEB] Cookies expired or missing — doing fresh login.", flush=True)
             try:
@@ -392,10 +407,13 @@ class InstagramWebPoster:
             if self.login():
                 logged_in = True
                 self.logged_in = True
+            else:
+                self._login_failed_at = time.time()
 
         if not logged_in:
             self.stop()
-            return "Instagram login failed."
+            return ("Instagram login failed: Instagram logged BMO out. Import a fresh session with "
+                    "bmo/tools/import_playwright_session.py.")
 
         # 3. Execute the function
         try:
@@ -417,7 +435,7 @@ class InstagramWebPoster:
     def post_photo(self, image_path: str, caption: str) -> str:
         return self._execute_with_browser(self._post_photo_impl, image_path, caption)
 
-    def _post_photo_impl(self, image_path: str, caption: str) -> str:
+    def _post_photo_impl(self, image_path: str, caption: str, dry_run: bool = False) -> str:
         if not self.logged_in:
             return "Instagram browser not connected."
         if not os.path.exists(image_path):
@@ -493,35 +511,189 @@ class InstagramWebPoster:
 
             # Add caption
             try:
-                caption_box = page.locator("div[aria-label='Write a caption...']").first
+                caption_box = page.locator(CAPTION_BOX).first
                 caption_box.click()
                 caption_box.fill(caption)
+                caption_box.press("End")
+                caption_box.type(" ")   # closes the hashtag suggestions the last tag opened
                 print("[INSTAGRAM-WEB] Filled caption.", flush=True)
                 time.sleep(1)
             except Exception as e:
                 print(f"[INSTAGRAM-WEB] Caption error on desktop: {e}", flush=True)
 
+            if dry_run:   # stop before anything is published
+                page.screenshot(path=os.path.join(_IG_TMP_DIR, "photo_dry_run.png"))
+                share = page.get_by_role("button", name="Share").first
+                visible = share.is_visible(timeout=3000)
+                desktop_context.close()
+                return f"dry run: ready to share (Share button visible: {visible})"
+
             # Click Share
             try:
                 page.get_by_role("button", name="Share").first.click()
                 print("[INSTAGRAM-WEB] Clicked Share button.", flush=True)
-                # Wait for upload to complete
-                time.sleep(10)
             except Exception as e:
                 desktop_context.close()
                 return f"Instagram post failed: Could not click Share on desktop. {e}"
+
+            # Instagram says when it's done; don't claim it before that.
+            shared = False
+            for _ in range(30):
+                try:
+                    if page.get_by_text("Your post has been shared", exact=False).first.is_visible(timeout=500) \
+                            or page.get_by_text("Post shared", exact=False).first.is_visible(timeout=500):
+                        shared = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(2)
 
             # Clean up
             self._context.add_cookies(desktop_context.cookies())
             self._save_cookies()
             desktop_context.close()
 
+            if not shared:
+                print("[INSTAGRAM-WEB] Photo: no 'shared' message after a minute.", flush=True)
+                return "Instagram post may still be uploading. Check the app in a minute."
             print("[INSTAGRAM-WEB] ✓ Photo posted via Desktop flow!", flush=True)
             return "Instagram post published! ✓"
 
         except Exception as e:
             print(f"[INSTAGRAM-WEB] Post error: {e}", flush=True)
             return f"Instagram post failed: {e}"
+
+    # ── Post a reel (a video, through the desktop "Create" flow) ─────────────
+    def post_reel(self, video_path: str, caption: str) -> str:
+        self._need_video = True
+        try:
+            return self._execute_with_browser(self._post_reel_impl, video_path, caption)
+        finally:
+            self._need_video = False
+
+    def _post_reel_impl(self, video_path: str, caption: str, dry_run: bool = False) -> str:
+        """Instagram's web upload shares every video as a reel. Same steps as a photo,
+        plus the "videos are now reels" notice and a longer wait while it uploads.
+        dry_run stops before Share (to check the steps still match Instagram's page).
+        A failed step leaves a screenshot in ig_tmp/reel_failed.png."""
+        page = None
+
+        def failed(msg):
+            try:
+                page.screenshot(path=os.path.join(_IG_TMP_DIR, "reel_failed.png"))
+            except Exception:
+                pass
+            print(f"[INSTAGRAM-WEB] Reel: {msg}", flush=True)
+            return f"Instagram reel failed: {msg}"
+        if not self.logged_in:
+            return "Instagram browser not connected."
+        if not os.path.exists(video_path):
+            return f"Video not found: {video_path}"
+        ctx = self._browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/114.0.0.0 Safari/537.36",
+            locale="en-US")
+        try:
+            ctx.add_cookies(self._context.cookies())
+            page = ctx.new_page()
+            print(f"[INSTAGRAM-WEB] Posting reel: {video_path}", flush=True)
+            try:
+                page.goto(self.IG_URL, timeout=20000)
+                page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            time.sleep(2)
+            for text in ["Not now", "Not Now", "Cancel"]:
+                try:
+                    page.locator(f"text='{text}'").last.click(timeout=2000, force=True)
+                    time.sleep(1)
+                except Exception:
+                    pass
+
+            try:
+                create = page.get_by_text("Create", exact=True).first
+                if not create.is_visible(timeout=3000):
+                    create = page.locator("svg[aria-label='New post'], svg[aria-label='New Post']").locator("..").first
+                create.click(force=True)
+                time.sleep(2)
+                post = page.get_by_text("Post", exact=True).first
+                if post.is_visible(timeout=2000):
+                    post.click(force=True)
+                    time.sleep(2)
+            except Exception as e:
+                return failed(f"could not open Create. {e}")
+
+            try:
+                file_input = page.locator("input[type='file']").first
+                file_input.wait_for(state="attached", timeout=8000)
+                file_input.set_input_files(video_path)
+                print("[INSTAGRAM-WEB] Video chosen.", flush=True)
+                time.sleep(5)
+            except Exception as e:
+                return failed(f"could not choose the video. {e}")
+
+            # "Video posts are now shared as reels" -> OK
+            try:
+                page.get_by_role("button", name="OK").first.click(timeout=4000)
+                time.sleep(1)
+            except Exception:
+                pass
+
+            # Crop -> Edit (cover, trim) -> caption
+            for step in ("crop", "edit"):
+                try:
+                    page.get_by_role("button", name="Next").first.click(timeout=15000)
+                    time.sleep(3)
+                except Exception as e:
+                    print(f"[INSTAGRAM-WEB] Reel: no Next on the {step} step: {e}", flush=True)
+
+            try:
+                box = page.locator(CAPTION_BOX).first
+                box.click(timeout=8000)
+                box.fill(caption)
+                box.press("End")
+                box.type(" ")      # closes the hashtag suggestions the last tag opened
+                time.sleep(1)
+                print(f"[INSTAGRAM-WEB] Reel caption filled ({len(box.inner_text())} chars).", flush=True)
+            except Exception as e:
+                print(f"[INSTAGRAM-WEB] Reel caption error: {e}", flush=True)
+
+            if dry_run:
+                page.screenshot(path=os.path.join(_IG_TMP_DIR, "reel_dry_run.png"))
+                share = page.get_by_role("button", name="Share").first
+                return f"dry run: ready to share (Share button visible: {share.is_visible(timeout=3000)})"
+            try:
+                page.get_by_role("button", name="Share").first.click(timeout=8000)
+                print("[INSTAGRAM-WEB] Reel: clicked Share, uploading...", flush=True)
+            except Exception as e:
+                return failed(f"could not click Share. {e}")
+
+            # Uploading a video takes a while; Instagram says when it's done.
+            done = False
+            for _ in range(60):
+                try:
+                    if page.get_by_text("Your reel has been shared", exact=False).first.is_visible(timeout=500) \
+                            or page.get_by_text("Reel shared", exact=False).first.is_visible(timeout=500):
+                        done = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(2)
+            self._context.add_cookies(ctx.cookies())
+            self._save_cookies()
+            if done:
+                print("[INSTAGRAM-WEB] ✓ Reel posted!", flush=True)
+                return "Instagram reel published! ✓"
+            failed("no 'shared' message after 2 minutes")
+            return "Instagram reel may still be uploading. Check the app in a minute."
+        except Exception as e:
+            return failed(str(e))
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
 
     # ── Post story ────────────────────────────────────────────────────────────
     def post_story(self, image_path: str) -> str:

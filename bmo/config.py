@@ -73,6 +73,14 @@ _DEFAULTS = {
     "vision_model":              "qwen/qwen3.8-27b",
     "llm_fallbacks":             [],     # brains to try after the main Groq model (see README)
     "provider_keys":             {},     # API keys per provider: gemini, mistral, openrouter, …
+    "phone_remote":              True,   # QR code on the screen; phones send BMO questions
+    "gestures_enabled":          True,   # hand signs through the camera (wave, palm, thumbs…)
+    "gesture_min_score":         0.55,   # how sure the gesture model must be
+    "gesture_min_hand":          0.08,   # smallest hand, as a share of the picture's height
+    "conversation_mode":         False,  # start in conversation mode (answer without the wake word)
+    "conversation_timeout_minutes": 10,  # back to the wake word after this long unused (0 = never)
+    "conversation_max_seconds":  15,     # longest stretch of speech it records in one go
+    "web_port":                  8080,   # the web app and phone remote
     "mcp_servers":               {},     # MCP servers whose tools BMO can use (see README)
     "mcp_max_result_chars":      3000,   # longest tool output passed to the brain
     "brain_tools":               True,   # the brain picks skills itself; False = old phrase table only

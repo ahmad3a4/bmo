@@ -12,9 +12,32 @@ Usage:
   python aria.py --test       # self-test and exit
 """
 import sys
+import os
+import fcntl
 import argparse
 
-from bmo.agent import ARIAAgent, run_self_test
+_lock = None
+
+
+def only_one_bmo():
+    """Two BMOs fight over the microphone, camera and port 8080, and both break.
+    The lock goes away by itself when BMO exits, however it exits."""
+    global _lock
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data", "bmo.lock")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    _lock = open(path, "a+")
+    try:
+        fcntl.flock(_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        _lock.seek(0)
+        pid = _lock.read().strip() or "?"
+        print(f"BMO is already running (process {pid}). Stop it first: kill {pid}", flush=True)
+        sys.exit(1)
+    _lock.seek(0)
+    _lock.truncate()
+    _lock.write(str(os.getpid()))
+    _lock.flush()
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="ARIA Voice Assistant")
@@ -25,8 +48,11 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.test:
+        from bmo.agent import run_self_test
         run_self_test()
         sys.exit(0)
 
+    only_one_bmo()
+    from bmo.agent import ARIAAgent
     print("=== ARIA STARTING ===", flush=True)
     ARIAAgent(headless=args.headless)

@@ -62,25 +62,31 @@ def build_tools(cfg, router):
               ["look", "roast", "read_text", "selfie"],
               question=("string", "What to look for")),
         _tool("screen", "Show things on BMO's face screen.",
-              ["meme", "random_photo", "clear", "instagram_qr"],
+              ["meme", "random_photo", "clear", "instagram_qr", "phone_remote"],
               topic=("string", "Meme topic")),
         _tool("info", "Facts BMO looks up. text: city for weather, words for web_search, "
               "maths for calculate.",
               ["time", "date", "weather", "news", "joke", "fact", "activity_idea",
                "calculate", "web_search", "system_status", "brain_status"],
               text=("string", "Depends on action")),
-        _tool("fun", "Games (RetroArch) and lo-fi relax mode.",
-              ["start_games", "stop_games", "start_relax", "stop_relax"]),
-        _tool("bmo", "BMO's own body: speaker volume (level 0-100) or powering BMO off.",
-              ["set_volume", "power_off"],
+        _tool("fun", "Games (RetroArch), lo-fi relax mode, and six_seven: the 6-7 meme "
+              "(BMO says 'six seven' and bounces its hands on its screen).",
+              ["start_games", "stop_games", "start_relax", "stop_relax", "six_seven"]),
+        _tool("bmo", "BMO's own body: speaker volume (level 0-100), powering BMO off, or "
+              "conversation mode (BMO answers without its wake word until turned off).",
+              ["set_volume", "power_off", "conversation_on", "conversation_off"],
               level=("integer", "Volume 0-100")),
     ]
     if router.ha.enabled:
         tools.append(_tool("lights", "Smart lights.", ["on", "off"], room=("string", "Which light")))
     if cfg.get("instagram_username"):
-        tools.append(_tool("instagram", "BMO's Instagram account. theme is optional.",
-                           ["post", "story", "check_comments", "followers"],
-                           theme=("string", "What the post is about")))
+        tools.append(_tool("instagram", "BMO's Instagram account; one action per request. post: a picture "
+                           "card post. story: a story. reel: film a short video now and edit it into a reel. "
+                           "post_selfie: post one of BMO's selfies (number = which one; empty = the last). "
+                           "BMO asks before posting a reel or selfie. theme is optional.",
+                           ["post", "story", "reel", "post_selfie", "check_comments", "followers"],
+                           theme=("string", "What the post is about"),
+                           number=("integer", "post_selfie: the selfie's number in BMO's album")))
     if getattr(router, "mcp", None):
         tools += router.mcp.tools()
     if router.self_coder:
@@ -127,11 +133,12 @@ _PC = {"turn_on": "pc_turn_on", "lock": "pc_lock", "sleep": "pc_sleep", "shutdow
 _INFO = {"time": "get_time", "date": "get_date", "news": "get_news", "joke": "get_joke",
          "fact": "get_fact", "activity_idea": "bored_activity", "system_status": "system_status",
          "brain_status": "brain_status"}
-_SCREEN = {"random_photo": "show_picture", "clear": "clear_display", "instagram_qr": "show_instagram_qr"}
-_FUN = {"start_games": "launch_games", "stop_games": "stop_games",
+_SCREEN = {"random_photo": "show_picture", "clear": "clear_display", "instagram_qr": "show_instagram_qr",
+           "phone_remote": "show_remote_qr"}
+_FUN = {"start_games": "launch_games", "stop_games": "stop_games", "six_seven": "six_seven",
         "start_relax": "start_ambient", "stop_relax": "stop_ambient"}
 _NOTES = {"list": "note_list", "clear_all": "note_clear"}
-_IG = {"check_comments": "ig_reply_check", "followers": "ig_followers"}
+_IG = {"check_comments": "ig_reply_check", "followers": "ig_followers", "reel": "make_reel"}
 
 
 def to_action(name, args, router=None):
@@ -240,6 +247,8 @@ def to_action(name, args, router=None):
     elif name == "bmo":
         if a == "power_off":
             return {"action": "shutdown_system"}
+        if a in ("conversation_on", "conversation_off"):
+            return {"action": a}
         if a == "set_volume":
             lvl = _int(args.get("level"))
             return {"action": "set_volume", "level": lvl} if lvl is not None else "set_volume needs level."
@@ -250,6 +259,9 @@ def to_action(name, args, router=None):
     elif name == "instagram":
         if a in ("post", "story"):
             return {"action": f"ig_{a}", "theme": str(args.get("theme") or "")}
+        if a == "post_selfie":
+            n = args.get("number")
+            return {"action": "offer_selfie_post", "number": int(n) if str(n or "").isdigit() else None}
         if a in _IG:
             return {"action": _IG[a]}
     elif name == "new_skill":
@@ -268,11 +280,57 @@ _PRE  = r"^\W*(?:(?:hey\s+)?bmo\W+|(?:يا\s+)?بيمو\W+)?(?:please\s+)?"
 _POST = r"(?:\s+(?:please|bmo|now|يا بيمو|بيمو|هسا|هسّا|هلأ|هلق|الحين|اليوم|لو سمحت))*\W*$"
 
 
+_IG_AR = (r"(?:ل?لانستغرام|ل?لإنستغرام|ل?لانستقرام|ل?لإنستقرام|ع\s*الانستغرام|ع\s*الإنستغرام|"
+          r"ع\s*الانستقرام|ع\s*الإنستقرام|على\s+الانستغرام|على\s+الإنستغرام|على\s+الانستقرام|انستا|للانستا)")
+
+
 def _fast(pattern, action):
     return re.compile(_PRE + "(?:" + pattern + ")" + _POST, re.I), action
 
 
+_CONVO_AR = r"(?:وضع|مود|نظام)\s+(?:ال)?(?:محادثة|محادثه|حكي|دردشة|دردشه|سوالف)"
+# The 6-7 meme as Whisper writes it: "67", "6-7", "six seven", "ستة سبعة", "سكس سفن", "٦٧"
+_SEP = r"\s*[-–,.،و]?\s*"
+_67 = (r"(?:6|٦)" + _SEP + r"(?:7|٧)|six" + _SEP + r"seven|sixty[\s-]*seven|"
+       r"(?:ستة|سته|ست)" + _SEP + r"(?:سبعة|سبعه|سبع)|(?:سبعة|سبعه)\s+و\s*(?:ستين|ستون)|"
+       r"(?:سكس|سيكس|سِكس)" + _SEP + r"(?:سفن|سيفن|سڤن|سيڤن|سفين|سيفين)")
 FAST = [
+    # The 6-7 meme: "67", "six seven", "اعمل 67", "do the six seven"
+    _fast(r"(?:(?:do|say|show\s+(?:me|us))\s+(?:the\s+|a\s+|your\s+)?|"
+          r"(?:قول|قولي|قلي|احكي|احكيلي|اعمل|اعملي|اعملنا|إعمل|سوي|سوّي|سويلي|سولي|ورجيني|وريني|فرجيني)\s+"
+          r"(?:لي\s+|لنا\s+)?(?:(?:حركة|حركه|ترند)\s+(?:ال)?)?)?(?:" + _67 + r")"
+          r"(?:\s+(?:meme|thing|move|trend|ترند|حركة|حركه))?", {"action": "six_seven"}),
+    # Conversation mode: BMO answers without "hey BMO" (bmo/conversation.py).
+    _fast(r"(?:(?:turn|switch)\s+on\s+|start\s+|enable\s+|enter\s+|go\s+(?:in)?to\s+)?(?:the\s+)?"
+          r"(?:conversation|talk|chat)\s+mode(?:\s+on)?|(?:keep|stay)\s+listening|listen\s+(?:to\s+(?:me|us)\s+)?"
+          r"all\s+the\s+time|(?:you\s+)?(?:don'?t|do\s+not)\s+need\s+(?:the|a|your)\s+wake\s+word|no\s+(?:more\s+)?wake\s+word|"
+          r"(?:شغل|شغّل|تشغل|فعل|فعّل|افتح|إفتح|ادخل|إدخل|حط|حطلي|خش|ضوي|ضوّي|تضوي|رضوي|ولع|ولّع)\s+(?:لي\s+|على\s+|ع\s*)?" + _CONVO_AR + r"|" + _CONVO_AR +
+          r"(?:\s+(?:شغال|يشتغل|تشغيل))?|(?:خليك|ضلك|ظلك|ضل|ظل|خلّيك)\s+(?:سامعني|سامعنا|تسمعني|تسمعنا|سامع)(?:\s+على\s+طول)?|"
+          r"(?:اسمعني|اسمعنا)\s+على\s+طول|(?:من\s+غير|بدون|بلا)\s+(?:ما\s+(?:أنادي|انادي|انادى|أقول|اقول|نقول|احكي)"
+          r"(?:\s+(?:عليك|اسمك|هاي\s+بيمو))?|كلمة\s+(?:ال)?(?:تنبيه|سر|نداء))",
+          {"action": "conversation_on"}),
+    _fast(r"(?:(?:turn|switch)\s+off|stop|end|disable|exit|leave|quit)\s+(?:the\s+)?(?:conversation|talk|chat)\s+mode|"
+          r"(?:conversation|talk|chat)\s+mode\s+off|(?:go\s+back\s+to|use)\s+(?:the\s+|your\s+)?wake\s+word(?:\s+again)?|"
+          r"(?:طفي|طفّي|اطفي|إطفي|سكر|سكّر|اقفل|إقفل|وقف|وقّف|الغي|إلغي|لغي|بطل|بطّل|اطلع\s+من|إطلع\s+من)\s+" + _CONVO_AR + r"|"
+          r"(?:ارجع|إرجع|رجع|رجّع)\s+(?:ل|ع|على\s+|لـ)?\s*(?:كلمة\s+(?:ال)?(?:تنبيه|سر|نداء)|هاي\s+بيمو)|"
+          r"(?:خلص|خلصت|خلصنا|انتهت|انتهينا\s+من)\s+(?:وضع\s+)?(?:ال)?(?:محادثة|محادثه)",
+          {"action": "conversation_off"}),
+    # A reel: BMO films, edits and asks before posting.
+    _fast(r"(?:let'?s\s+)?(?:make|film|record|shoot|do)\s+(?:me\s+|us\s+)?(?:an?\s+)?(?:new\s+)?(?:insta(?:gram)?\s+)?reel|"
+          r"(?:يلا\s+)?(?:ن|خلينا\s+ن)?(?:اعمل|إعمل|اعملي|اعملنا|عمل|نعمل|سوي|سوّي|سويلي|سولي|سوولي|نسوي|صور|صوّر|"
+          r"صورلي|صوّرلي|صورنا|نصور|نصوّر)\s+(?:لي\s+|لنا\s+)?(?:فيديو\s+)?(?:ريل(?:ز)?(?:\s+(?:جديد\s*)?" + _IG_AR + r")?|"
+          r"ريلز?\s+جديد|ري\s+" + _IG_AR + r")",       # Whisper often drops the ل: "اعمل ري للانستقرام"
+          {"action": "make_reel"}),
+    _fast(r"(?:post|share|upload)\s+(?:the\s+|my\s+|your\s+)?(?:last\s+|latest\s+)?reel(?:\s+on\s+instagram)?|"
+          r"(?:انشر|إنشر|نشر|نزل|نزّل|نزلي|نزّلي|ارفع)\s+(?:لي\s+)?(?:آخر|اخر)?\s*(?:ال)?ريل(?:ز)?(?:\s+" + _IG_AR + r")?",
+          {"action": "offer_last_reel"}),
+    # The phone remote's QR code: before "show the qr code" (Instagram) in the registry.
+    _fast(r"(?:show|open|display)\s+(?:me\s+|us\s+)?(?:the\s+)?(?:phone\s+)?remote(?:\s+(?:qr|code|qr\s+code|link))?|"
+          r"(?:phone\s+)?remote\s+(?:qr|code|qr\s+code|link)|phone\s+remote|"
+          r"(?:اعرض|إعرض|اظهر|أظهر|افتح|ورجيني|فرجيني|وريني|ورينا|فرجينا|طلع|طلّع|حط|حطلي)\s+(?:لي\s+|لنا\s+)?"
+          r"(?:ال)?(?:كود\s+|باركود\s+)?(?:ال)?ريموت(?:\s+(?:تبع\s+)?(?:ال)?(?:جوال|موبايل|تلفون))?|"
+          r"(?:ال)?(?:كود|باركود)\s+(?:ال)?ريموت|ريموت\s+(?:ال)?(?:جوال|موبايل|تلفون)",
+          {"action": "show_remote_qr"}),
     _fast(r"pause(?:\s+(?:the\s+)?(?:music|song|spotify))?|stop\s+(?:the\s+)?(?:music|song|spotify)|pause it",
           {"action": "pause_spotify"}),
     _fast(r"(?:next|skip)(?:\s+(?:the\s+)?(?:song|track|one|this(?:\s+song)?))?|skip it", {"action": "next_track"}),
@@ -419,13 +477,30 @@ def _arabic_search(t):
     return None
 
 
+# "نزل السيلفي رقم 15 ع الانستغرام", "post my last selfie": BMO shows it, writes a
+# caption and asks first. Loose on purpose: Whisper writes "بتتنزل" for "بدك تنزّل".
+_SELFIE_WORD = re.compile(r"سيلفي|سلفي|\bselfie\b", re.I)
+_POST_WORD = re.compile(r"نزل|نزّل|تنزل|انشر|إنشر|تنشر|ارفع|ترفع|بوست|انستغرام|انستقرام|إنستغرام|إنستقرام|انستا|"
+                        r"\b(?:post|share|upload|instagram|insta)\b", re.I)
+_SELFIE_TAKE = re.compile(r"صورني|صوّرني|صورنا|خذ|خود|اعمل|take|snap", re.I)
+
+
+def _selfie_post(t):
+    if not (_SELFIE_WORD.search(t) and _POST_WORD.search(t)) or _SELFIE_TAKE.search(t) or len(t) > 80:
+        return None
+    digits = t.translate(str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789"))
+    m = re.search(r"\d{1,4}", digits)
+    return {"action": "offer_selfie_post", "number": int(m.group()) if m else None}
+
+
 def match_fast(text):
     """An action for a short exact command, or None."""
     t = (text or "").strip()
     # Arabic music commands ("شغل أغنية لفيروز"): exact enough to skip the brain,
     # which saves a request from Groq's daily quota. Before the length check:
     # song names can be long.
-    act = _b_arabic_music(None, t.lower(), t) or _tv(t) or _home(t) or _arabic_search(t) or _mail(t)
+    act = (_b_arabic_music(None, t.lower(), t) or _selfie_post(t) or _tv(t) or _home(t)
+           or _arabic_search(t) or _mail(t))
     if act:
         return act
     if len(t) > 40:

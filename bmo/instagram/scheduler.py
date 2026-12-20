@@ -594,6 +594,20 @@ class InstagramPoster:
             print(f"[INSTAGRAM] ✗ Story failed: {e}", flush=True)
             return f"Instagram story failed: {e}"
 
+    def post_reel(self, video_path: str, caption: str) -> str:
+        if not self.logged_in:
+            return "Instagram not connected."
+        if not os.path.exists(video_path):
+            return f"Video not found: {video_path}"
+        try:
+            print("[INSTAGRAM] Posting reel...", flush=True)
+            media = self.cl.clip_upload(video_path, caption)
+            print(f"[INSTAGRAM] ✓ Reel posted! ID: {media.pk}", flush=True)
+            return "Instagram reel published! ✓"
+        except Exception as e:
+            print(f"[INSTAGRAM] ✗ Reel failed: {e}", flush=True)
+            return f"Instagram reel failed: {e}"
+
     def get_followers(self) -> str:
         if not self.logged_in:
             return "N/A"
@@ -781,6 +795,47 @@ class InstagramScheduler:
 
     def get_followers(self) -> str:
         return self.poster.get_followers() if self.poster else "N/A"
+
+    def post_photo_file(self, image_path: str, caption: str, on_done=None) -> str:
+        """Post a photo BMO already has (a selfie), after the owner said yes."""
+        say = on_done or self.speak_cb
+        if not self.poster:
+            return "Instagram isn't connected, so I can't post it."
+
+        def _go():
+            result = self.poster.post_photo(image_path, caption)
+            print(f"[INSTAGRAM] Photo: {result}", flush=True)
+            if say:
+                say("Your photo is up on Instagram!" if "published" in result.lower() else
+                    "The photo might still be uploading. Check the app in a minute." if "uploading" in result else
+                    "Instagram logged me out, so the photo isn't up. Import a fresh Instagram session first."
+                    if "logged BMO out" in result else "Posting the photo failed. Check my logs.")
+            self.stats.log({"type": "photo", "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                            "caption": caption[:80], "result": result[:80]})
+        threading.Thread(target=_go, daemon=True).start()
+        return "Posting it now! I'll tell you when it's up."
+
+    def post_reel(self, video_path: str, caption: str, on_done=None) -> str:
+        """Post a reel BMO made (after the owner said yes); says how it went through
+        on_done (always: the owner is waiting for it), else the announcer."""
+        say = on_done or self.speak_cb
+        if not self.poster or not hasattr(self.poster, "post_reel"):
+            return "Instagram isn't connected, so I kept the reel in my folder."
+
+        def _go():
+            result = self.poster.post_reel(video_path, caption)
+            print(f"[INSTAGRAM] Reel: {result}", flush=True)
+            ok = "published" in result.lower()
+            if say:
+                say("Your reel is up on Instagram!" if ok else
+                    "The reel might still be uploading. Check the app in a minute." if "uploading" in result else
+                    "Instagram logged me out, so the reel isn't up. Import a fresh Instagram session, "
+                    "then say post the last reel." if "logged BMO out" in result else
+                    "Posting the reel failed. Check my logs.")
+            self.stats.log({"type": "reel", "ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                            "caption": caption[:80], "result": result[:80]})
+        threading.Thread(target=_go, daemon=True).start()
+        return "Posting your reel now! I'll tell you when it's up."
 
     # ── Scheduler Loop ────────────────────────────────────────────────────────
     def _run(self):

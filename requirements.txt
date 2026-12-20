@@ -75,3 +75,13 @@ opencv-contrib-python-headless>=4.10.0
 # Arabic on BMO's screen (joined letters, right-to-left order)
 arabic-reshaper>=3.0
 python-bidi>=0.4
+
+# Phone remote: the QR code on BMO's screen
+qrcode>=7.4
+
+# Gesture control: mediapipe itself goes in with --no-deps (see setup.sh), because it
+# asks for the desktop OpenCV, which clashes with the headless one above. These are
+# the rest of what it needs.
+absl-py>=2.0
+flatbuffers>=24.0
+matplotlib>=3.8

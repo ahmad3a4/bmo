@@ -56,6 +56,10 @@ class SkillsRouter:
         self.instagram = None  # set via set_instagram()
         self.alarms    = None  # set via set_alarms()
         self.mcp       = None  # MCPHub, set by the agent when MCP servers are configured
+        self.remote    = None  # PhoneRemote, set by the agent
+        self.reels     = None  # ReelMaker, set by the agent
+        self.convo     = None  # ConversationMode, set by the agent
+        self.six_seven = None  # the agent's 6-7 meme: (action dict) -> line to say
 
         # ── TV Control ───────────────────────────────────────────────────
         self.tv = TVSkill(cfg) if HAS_TV else None
@@ -207,6 +211,19 @@ class SkillsRouter:
             return "I could not load the QR code image right now."
         return "Media display is not available."
 
+    def _route_show_remote_qr(self, action_data):
+        if not self.remote:
+            return "The phone remote is turned off."
+        try:
+            path = self.remote.qr_image()
+        except Exception as e:
+            print(f"[REMOTE] QR failed: {e}", flush=True)
+            return "I could not make the remote's QR code right now."
+        if self.media:
+            self.media.show_image(path)
+            return "Scan the QR code on my screen to send me messages from your phone!"
+        return f"Open {self.remote.url()} on your phone to send me messages."
+
     def _route_show_meme(self, action_data):
         if self.media:
             topic = action_data.get("topic", "")
@@ -346,6 +363,14 @@ class SkillsRouter:
 
             # ── Instagram QR Code ─────────────────────────────────────────
             "show_instagram_qr": self._route_show_instagram_qr,
+            "show_remote_qr":    self._route_show_remote_qr,
+
+            # ── Conversation mode: no wake word needed ────────────────────
+            "six_seven":        lambda ad: self.six_seven(ad) if self.six_seven else "Six... seven!",
+            "conversation_on":  lambda ad: (self.convo.turn_on() if self.convo
+                                            else "I can't do conversation mode right now."),
+            "conversation_off": lambda ad: (self.convo.turn_off() if self.convo
+                                            else "Conversation mode is already off."),
 
             # ── Memes & Media ─────────────────────────────────────────────
             "show_meme":    self._route_show_meme,
@@ -365,6 +390,21 @@ class SkillsRouter:
             "stop_ambient":  lambda ad: (self.ambient.stop() if self.ambient else "Ambient mode is not active."),
 
             # ── Instagram ─────────────────────────────────────────────────
+            "make_reel":      lambda ad: (self.reels.start(arabic=ad.get("lang") == "ar", dialect=ad.get("dialect"),
+                                                            who=ad.get("who")) if self.reels
+                                           else "I can't make reels right now."),
+            "post_reel":      lambda ad: (self.instagram.post_reel(ad.get("video", ""), ad.get("caption", ""),
+                                                                on_done=self.reels.report if self.reels else None)
+                                           if self.instagram else "Instagram isn't set up, so I kept the reel."),
+            "offer_selfie_post": lambda ad: (self.reels.offer_selfie(ad.get("number"), arabic=ad.get("lang") == "ar",
+                                                                    dialect=ad.get("dialect"), who=ad.get("who"))
+                                              if self.reels else "I can't post selfies right now."),
+            "post_photo_file": lambda ad: (self.instagram.post_photo_file(ad.get("path", ""), ad.get("caption", ""),
+                                                                      on_done=self.reels.report if self.reels else None)
+                                            if self.instagram else "Instagram isn't set up, so I can't post it."),
+            "offer_last_reel": lambda ad: (self.reels.offer_last(arabic=ad.get("lang") == "ar",
+                                                                dialect=ad.get("dialect"), who=ad.get("who"))
+                                            if self.reels else "I can't make reels right now."),
             "ig_post":        lambda ad: (self.instagram.manual_post(ad.get("theme", "")) if self.instagram
                                            else "Instagram scheduler is not running."),
             "ig_story":       lambda ad: (self.instagram.manual_story(ad.get("theme", "")) if self.instagram

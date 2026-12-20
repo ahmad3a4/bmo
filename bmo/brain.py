@@ -210,9 +210,32 @@ def turn_prompt(user_text, arabic=False, speaker=None, tashkeel=True, dialect=DE
     if speaker:
         p = (f"(OOC: The person currently speaking is {speaker} — greet or address them "
              f"by name if it feels natural, don't force it.)\n") + p
-    now = time.strftime('%A %I:%M %p').replace(" 0", " ", 1)
-    return (f"(OOC: It is {now}. Say clock times in the 12-hour format, never 24-hour; "
-            f"in Arabic with الصبح / الظهر / العصر / المسا / بالليل.)\n" + p)
+    if _TIME_TALK.search(user_text or ""):
+        # Asked about time, a day or a reminder: the exact clock, so nothing is guessed.
+        now = time.strftime('%A %I:%M %p').replace(" 0", " ", 1)
+        return (f"(OOC: It is {now}. Say clock times in the 12-hour format, never 24-hour; "
+                f"in Arabic with الصبح / الظهر / العصر / المسا / بالليل. Mention the time only "
+                f"if it matters to what they said.)\n" + p)
+    # Anything else: only the part of the day, as background. With the clock in every
+    # turn the brain kept adding "it's 7:52 PM" to replies about food.
+    return f"(OOC, background only, never mention it: it is {time.strftime('%A')} {_part_of_day()}.)\n" + p
+
+
+# Words that make the time part of the question: then the brain gets the exact clock.
+_TIME_TALK = re.compile(
+    # Only words that ask about the clock. Everyday ones ("اليوم", "هسا", "الصبح",
+    # "today", "tonight") are left out: they're in half of all chat.
+    r"ساع[ةه]|ساعات|ساعتين|الوقت|دقيق[ةه]|دقايق|دقائق|ذكرني|ذكّرني|منب[هة]|نبهني|نبّهني|صحيني|صحّيني|"
+    r"قديش\s+باقي|كم\s+باقي|اديش\s+باقي|الفجر|الظهر|العصر|المغرب|العشا|العشاء|أذان|اذان|"
+    r"\b(?:what|the)\s+time\b|\b(?:clock|o'?clock|remind|reminder|alarm|timer|minutes?|hours?|"
+    r"schedule|sunset|sunrise)\b|\d{1,2}(?::\d\d)?\s*(?:am|pm)\b",
+    re.I)
+
+
+def _part_of_day(hour=None):
+    h = time.localtime().tm_hour if hour is None else hour
+    return ("early morning" if 4 <= h < 7 else "morning" if h < 12 else "afternoon" if h < 17
+            else "evening" if h < 21 else "night")
 
 
 def tools_prompt(prompt):

@@ -108,6 +108,9 @@ fi
 info "Installing Python packages..."
 "$VENV/bin/pip" install --quiet --upgrade pip
 "$VENV/bin/pip" install --quiet -r "$SCRIPT_DIR/requirements.txt"
+# Gesture control. --no-deps: mediapipe asks for the desktop OpenCV, which would
+# clash with the headless build BMO uses (its other needs are in requirements.txt).
+"$VENV/bin/pip" install --quiet --no-deps "mediapipe>=0.10.20" || warn "mediapipe failed: gestures stay off."
 success "Python packages installed."
 
 # ── OpenWakeWord model ────────────────────────────────────────────────────────
