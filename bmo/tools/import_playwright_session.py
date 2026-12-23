@@ -48,6 +48,7 @@ def import_to_playwright():
 
     with open(cookies_file, "w") as f:
         json.dump(cookies, f, indent=2)
+    os.chmod(cookies_file, 0o600)   # it logs in as you
 
     print(f"\n[✓] Session injected into {cookies_file}!")
     print("Run the test script again — it will instantly log in without typing credentials.")

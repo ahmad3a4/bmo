@@ -1,5 +1,9 @@
 import requests
 
+from bmo.log import get_log
+
+log = get_log("PC CONTROL")
+
 
 # ─── PC Control ──────────────────────────────────────────────────────────────
 class PCControlSkill:
@@ -10,10 +14,10 @@ class PCControlSkill:
         self.port = 8080
         self.enabled = bool(self.ip)
         if self.enabled:
-            print(f"[PC CONTROL] PC Agent at {self.ip}:{self.port} configured.", flush=True)
+            log.info(f"PC Agent at {self.ip}:{self.port} configured.")
             if not self.token:
-                print("[PC CONTROL] WARNING: no 'pc_agent_token' set in config.json — "
-                      "the PC agent will reject all commands until BMO_PC_TOKEN matches it.", flush=True)
+                log.warning("no 'pc_agent_token' set in config.json — "
+                            "the PC agent will reject all commands until BMO_PC_TOKEN matches it.")
 
     def turn_on(self):
         if not self.mac:

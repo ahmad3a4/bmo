@@ -1,10 +1,13 @@
+from bmo.log import get_log
+
+log = get_log("SPOTIFY")
 try:
     import spotipy
     from spotipy.oauth2 import SpotifyOAuth
     HAS_SPOTIFY = True
 except ImportError:
     HAS_SPOTIFY = False
-    print("[SPOTIFY] spotipy not installed.")
+    log.warning("spotipy not installed.")
 
 
 # ─── Spotify ─────────────────────────────────────────────────────────────────
@@ -15,7 +18,7 @@ class SpotifySkill:
         cs  = cfg.get("spotify_client_secret", "")
         ru  = cfg.get("spotify_redirect_uri", "http://127.0.0.1:8888/callback")
         if not HAS_SPOTIFY or not cid or not cs:
-            print("[SPOTIFY] Disabled — no credentials.", flush=True)
+            log.info("Disabled — no credentials.")
             return
         try:
             scope = (
@@ -27,13 +30,13 @@ class SpotifySkill:
                 redirect_uri=ru, scope=scope, open_browser=False
             )
             if not am.get_cached_token():
-                print("[SPOTIFY] Not logged in. Run: python bmo/tools/spotify_setup.py", flush=True)
+                log.warning("Not logged in. Run: python bmo/tools/spotify_setup.py")
                 return
             self.sp = spotipy.Spotify(auth_manager=am)
             self.sp.current_user()
-            print("[SPOTIFY] Connected.", flush=True)
+            log.info("Connected.")
         except Exception as e:
-            print(f"[SPOTIFY] Auth error: {e}", flush=True)
+            log.warning(f"Auth error: {e}")
 
     def _active_device(self):
         if not self.sp:

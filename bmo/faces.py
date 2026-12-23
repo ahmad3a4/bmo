@@ -7,7 +7,12 @@ and a more "alive" feel while retaining the original minimal aesthetic.
 
 import math
 import random
+import time
 import colorsys
+
+from bmo.log import get_log
+
+log = get_log("BMO FACES")
 
 
 def boost_color(hex_color, sat_mult=1.0, val_mult=1.0):
@@ -148,14 +153,22 @@ class BMOFaces:
         self._blink_dur = 0
         self._eye_jitter_x = 0.0
         self._eye_jitter_y = 0.0
-        
-        print("[BMO FACES] Fluid Face System Online.", flush=True)
+        self._six_until = 0.0    # the 6-7 move, over whatever face is showing
+
+        log.info("Fluid Face System Online.")
 
     def preload(self): pass
 
     def set_emotion(self, emotion: str):
         if emotion in RESPONSE_EMOTIONS or emotion in STATE_EMOTION.values():
             self._emotion = emotion
+
+    def six_seven(self, seconds=4.5):
+        """The 6-7 meme: both hands bounce like a scale, a 6 on one and a 7 on the other."""
+        self._six_until = time.time() + seconds
+
+    def doing_six_seven(self) -> bool:
+        return time.time() < self._six_until
 
     def emotion_for_state(self, state: str) -> str:
         return STATE_EMOTION.get(state, "idle")
@@ -237,6 +250,11 @@ class BMOFaces:
         elif em == "rude":
             # Just show fingers on sides — no background or face change
             pass
+        elif em == "six_seven":
+            t["eye_l_type"] = 1.0; t["eye_r_type"] = 1.0
+            t["mouth_type"] = 1.0; t["mouth_w"] = 0.6
+            t["eye_l_y"] = -0.5; t["eye_r_y"] = -0.5      # face up a little: room for the hands
+            t["mouth_y"] = 0.35
 
     def _update_micro_animations(self):
         # Blinking
@@ -275,6 +293,9 @@ class BMOFaces:
     def draw(self, canvas, cx: int, cy: int, pulse: int, emotion: str = None):
         self._pulse = pulse
         em = emotion or self._emotion
+        six = self.doing_six_seven()
+        if six:
+            em = "six_seven"
         # Keep _speaking flag — set externally, not derived from emotion name
         # so mouth animates regardless of which emotion face is showing
 
@@ -363,6 +384,9 @@ class BMOFaces:
             self._draw_music_marks(canvas, cx, cy, SU)
         elif em == "sleep":
             self._draw_sleep_marks(canvas, ex_r, ey_r, SU)
+
+        if six:
+            self._draw_six_seven(canvas, w, h, cx, cy, U)
 
         # --- Rude overlay: fingers beside the face, no background change ---
         if em == "rude":
@@ -573,6 +597,40 @@ class BMOFaces:
         for i, ch in enumerate(["z", "Z", "Z"]):
             off = (self._pulse * 2 + i * 18) % int(U * 2.5)
             c.create_text(ex_r + U*0.3 + i * U*0.25, ey_r - U*0.4 - off, text=ch, fill=self.C_EYE, font=("Arial", int(fs + i * fs * 0.3)))
+
+    def _draw_six_seven(self, c, w, h, cx, cy, U):
+        """BMO's arms come up from the bottom, palms up, bouncing against each other
+        like a scale (about two times a second), a 6 riding one hand and a 7 the other."""
+        arm, dark = "#1f8a80", self.C_EYE
+        lw = self._lw(U)
+        thin = max(1, lw // 2)
+        swing = math.sin(self._pulse * 0.45) * U * 0.45
+        for side, digit in ((-1, "6"), (1, "7")):
+            hx = cx + side * min(U * 2.6, w * 0.5 - U * 0.75)
+            hy = cy + U * 1.0 + (swing if side < 0 else -swing)
+            # The arm: from below the screen up to the wrist
+            bx, by = cx + side * U * 1.6, h + U * 0.4
+            c.create_line(bx, by, hx - side * U * 0.1, hy + U * 0.15, fill=dark, width=int(U * 0.32), capstyle="round")
+            c.create_line(bx, by, hx - side * U * 0.1, hy + U * 0.15, fill=arm, width=int(U * 0.22), capstyle="round")
+            # The hand, palm up: four fingertips fanned on the far side, a cupped palm, a thumb up
+            pw, ph = U * 0.55, U * 0.2
+            for i in range(4):
+                a = math.radians(-35 + i * 23)
+                fx = hx + side * (pw * 0.85 + math.cos(a) * U * 0.12)
+                fy = hy + math.sin(a) * ph * 1.3
+                c.create_oval(fx - U * 0.16, fy - U * 0.085, fx + U * 0.16, fy + U * 0.085,
+                              fill=arm, outline=dark, width=thin)
+            c.create_oval(hx - pw, hy - ph, hx + pw, hy + ph, fill=arm, outline=dark, width=lw)
+            c.create_arc(hx - pw * 0.75, hy - ph * 0.7, hx + pw * 0.75, hy + ph * 0.7,
+                         start=180, extent=180, style="arc", outline=dark, width=thin)   # the palm's hollow
+            tx = hx - side * pw * 0.72
+            c.create_oval(tx - U * 0.11, hy - ph - U * 0.26, tx + U * 0.11, hy - ph * 0.15,
+                          fill=arm, outline=dark, width=thin)
+            # The number riding on the palm, with a shadow so it reads on the green
+            fs = max(14, int(U * 1.15))
+            dy = hy - ph - U * 0.62
+            c.create_text(hx + U * 0.06, dy + U * 0.06, text=digit, fill=dark, font=("Arial", fs, "bold"))
+            c.create_text(hx, dy, text=digit, fill=self.C_YELLOW, font=("Arial", fs, "bold"))
 
     def _draw_middle_finger_single(self, c, ox, oy, size):
         """Draw one cartoon raised-middle-finger hand at (ox, oy)."""

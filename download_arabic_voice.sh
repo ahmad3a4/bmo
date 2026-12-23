@@ -1,44 +1,22 @@
 #!/usr/bin/env bash
-# Download Arabic Piper TTS voice model for BMO
-# Run this script once from the /home/ahmad/aria directory
+# Downloads the offline Arabic voice (about 60 MB) into voices/.  Run: bash download_arabic_voice.sh
+set -uo pipefail
+VOICES="$(cd "$(dirname "$0")" && pwd)/voices"
+NAME="ar_JO-kareem-low"
+URL="https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/low"
+mkdir -p "$VOICES"
 
-VOICES_DIR="$(dirname "$0")/voices"
-MODEL_NAME="ar_JO-kareem-low"
-ONNX_URL="https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/low/ar_JO-kareem-low.onnx"
-ONNX_OUT="$VOICES_DIR/$MODEL_NAME.onnx"
-
-echo "🔊 Downloading Arabic (ar_JO-kareem-low) Piper voice model..."
-echo "   Target: $ONNX_OUT"
-
-# Compare against the server's real size: a "bigger than 1 MB" check once let a
-# download cut off at 8 MB (of ~60 MB) pass as valid, and Piper couldn't load it.
-EXPECTED=$(curl -sIL "$ONNX_URL" | grep -i '^content-length' | tail -1 | tr -dc '0-9')
-if [ -f "$ONNX_OUT" ] && [ -n "$EXPECTED" ] && [ "$(stat -c%s "$ONNX_OUT" 2>/dev/null)" = "$EXPECTED" ]; then
-    echo "✅ ONNX model already exists and is complete."
-else
-    echo "⬇️  Downloading ONNX (~60MB)..."
-    wget -q --show-progress -O "$ONNX_OUT" "$ONNX_URL"
-    if [ $? -eq 0 ]; then
-        echo "✅ Download complete: $ONNX_OUT"
+for file in "$NAME.onnx" "$NAME.onnx.json"; do
+    out="$VOICES/$file"
+    # Compare with the server's size: a download cut off at 8 MB once passed as complete.
+    size="$(curl -sIL "$URL/$file" | grep -i '^content-length' | tail -1 | tr -dc '0-9')"
+    if [ -s "$out" ] && { [ -z "$size" ] || [ "$(stat -c%s "$out")" = "$size" ]; }; then
+        echo "  $file is already here."
+    elif curl -fL --retry 3 --progress-bar -o "$out.part" "$URL/$file" && mv "$out.part" "$out"; then
+        echo "  $file downloaded."
     else
-        echo "❌ Download failed. Trying curl..."
-        curl -L -o "$ONNX_OUT" "$ONNX_URL" && echo "✅ Done via curl." || echo "❌ Failed."
+        rm -f "$out.part"
+        echo "  $file didn't download. Check the internet and run this again." >&2
+        exit 1
     fi
-fi
-
-# Verify the JSON config is there too
-JSON_OUT="$VOICES_DIR/$MODEL_NAME.onnx.json"
-if [ -f "$JSON_OUT" ]; then
-    echo "✅ JSON config already present: $JSON_OUT"
-else
-    echo "⬇️  Downloading JSON config..."
-    wget -q -O "$JSON_OUT" "https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/low/ar_JO-kareem-low.onnx.json" \
-        && echo "✅ JSON config downloaded." \
-        || echo "❌ JSON download failed."
-fi
-
-echo ""
-echo "Files in voices/:"
-ls -lh "$VOICES_DIR/"
-echo ""
-echo "✅ Setup complete! Restart BMO to speak Arabic."
+done

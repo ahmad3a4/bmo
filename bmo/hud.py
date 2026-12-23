@@ -14,6 +14,10 @@ import time
 import datetime
 import os
 
+from bmo.log import get_log
+
+log = get_log("HUD")
+
 try:
     import psutil
     HAS_PSUTIL = True
@@ -63,7 +67,7 @@ class BMOHud:
         threading.Thread(target=self._poll_spotify,   daemon=True).start()
         threading.Thread(target=self._poll_system,    daemon=True).start()
 
-        print("[HUD] Heads-up display started.", flush=True)
+        log.info("Heads-up display started.")
 
     def stop(self):
         self._stop.set()

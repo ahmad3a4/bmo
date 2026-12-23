@@ -31,6 +31,9 @@ import time
 from contextlib import AsyncExitStack
 
 from bmo.paths import DATA_DIR
+from bmo.log import PRIVATE, get_log
+
+log = get_log("MCP")
 
 try:
     from mcp import ClientSession, StdioServerParameters
@@ -103,8 +106,8 @@ class MCPHub:
         self._closing = False
         self.enabled = bool(self._cfg) and HAS_MCP
         if self._cfg and not HAS_MCP:
-            print("[MCP] Servers are configured but the mcp package is missing: "
-                  "pip install mcp", flush=True)
+            log.warning("Servers are configured but the mcp package is missing: "
+                        "pip install mcp")
         if not self.enabled:
             return
         self._loop = asyncio.new_event_loop()
@@ -159,8 +162,8 @@ class MCPHub:
             text = f"The {server} tool {tool} failed: {type(e).__name__}: {e}"
         if len(text) > self.max_result_chars:
             text = text[:self.max_result_chars] + " …(cut)"
-        print(f"[MCP] {server}.{tool}({json.dumps(args, ensure_ascii=False)[:120]}) → "
-              f"{text[:120]!r}", flush=True)
+        log.info(f"{server}.{tool}({json.dumps(args, ensure_ascii=False)[:120]}) → "
+                 f"{text[:120]!r}", extra=PRIVATE)
         return text
 
     def close(self, timeout=3):
@@ -203,7 +206,7 @@ class MCPHub:
                     delay = 2
                     await self._restart[name].wait()
             except Exception as e:
-                print(f"[MCP] {name}: {type(e).__name__}: {e}", flush=True)
+                log.warning(f"{name}: {type(e).__name__}: {e}")
             finally:
                 self._sessions.pop(name, None)
                 for full in [f for f, v in self._tools.items() if v[0] == name]:
@@ -250,9 +253,9 @@ class MCPHub:
         if wanted:
             tools = [t for t in tools if any(fnmatch.fnmatch(t.name, w) for w in wanted)]
         elif len(tools) > DEFAULT_MAX_TOOLS:
-            print(f"[MCP] {name} offers {len(tools)} tools; using the first {DEFAULT_MAX_TOOLS}. "
-                  f"Pick yours with \"tools\": [...] in config.json. All of them: "
-                  f"{', '.join(t.name for t in tools)}", flush=True)
+            log.info(f"{name} offers {len(tools)} tools; using the first {DEFAULT_MAX_TOOLS}. "
+                     f"Pick yours with \"tools\": [...] in config.json. All of them: "
+                     f"{', '.join(t.name for t in tools)}")
             tools = tools[:DEFAULT_MAX_TOOLS]
         confirm = cfg.get("confirm")
         prefix = re.sub(r"[^A-Za-z0-9_-]", "_", name)
@@ -268,5 +271,5 @@ class MCPHub:
                            or (ann is not None and _get(ann, "destructive_hint", "destructiveHint")))
             desc = (_get(t, "description") or t.name).strip().replace("\n", " ")
             self._tools[full] = (name, t.name, _schema(t), ask, f"[{name}] {desc[:300]}")
-        print(f"[MCP] {name}: connected, {len(tools)} tools: "
-              f"{', '.join(t.name for t in tools)}", flush=True)
+        log.info(f"{name}: connected, {len(tools)} tools: "
+                 f"{', '.join(t.name for t in tools)}")

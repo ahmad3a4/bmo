@@ -19,6 +19,9 @@ import numpy as np
 
 from bmo.paths import KNOWN_FACES_DIR, FACE_CASCADE_PATH
 from bmo.camera import has_camera, capture
+from bmo.log import PRIVATE, get_log
+
+log = get_log("FACEID")
 
 CAPTURE_PATH = "/tmp/bmo_face_capture.jpg"
 GLANCE_PATH  = "/tmp/bmo_glance.jpg"
@@ -35,14 +38,14 @@ class FaceIDManager:
         if not self.enabled:
             return
         if not os.path.exists(FACE_CASCADE_PATH):
-            print(f"[FACEID] Haar cascade not found at {FACE_CASCADE_PATH} — face ID disabled.", flush=True)
+            log.warning(f"Haar cascade not found at {FACE_CASCADE_PATH} — face ID disabled.")
             self.enabled = False
             return
         self._cascade = cv2.CascadeClassifier(FACE_CASCADE_PATH)
         os.makedirs(KNOWN_FACES_DIR, exist_ok=True)
         self._train()
-        print(f"[FACEID] Ready. {len(self._labels)} known face(s): "
-              f"{', '.join(self._labels.values()) or '(none)'}", flush=True)
+        log.info(f"Ready. {len(self._labels)} known face(s): "
+                 f"{', '.join(self._labels.values()) or '(none)'}", extra=PRIVATE)
 
     def _detect_largest_face(self, img_path):
         img = cv2.imread(img_path, cv2.IMREAD_GRAYSCALE)
@@ -130,8 +133,8 @@ class FaceIDManager:
         label_id, distance = self._recognizer.predict(face)
         best_name = self._labels.get(label_id)
         matched = best_name if distance <= self.threshold else None
-        print(f"[FACEID] Best match: {best_name} (distance {distance:.1f}, "
-              f"threshold {self.threshold}) → {'MATCH' if matched else 'no match'}", flush=True)
+        log.info(f"Best match: {best_name} (distance {distance:.1f}, "
+                 f"threshold {self.threshold}) → {'MATCH' if matched else 'no match'}", extra=PRIVATE)
         return matched
 
     def forget(self, name):

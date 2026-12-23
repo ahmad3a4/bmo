@@ -7,7 +7,7 @@ How it works:
   2. Future runs: loads saved cookies — no login needed (lasts weeks)
   3. Posts feed photos and stories through the Instagram web UI
 
-Install: pip install playwright && playwright install chromium
+Needs the playwright package, and Chromium: sudo apt install chromium
 """
 
 import os
@@ -19,13 +19,23 @@ import queue
 from datetime import datetime
 
 from bmo.paths import IG_COOKIES_FILE as COOKIES_FILE, IG_TMP_DIR as _IG_TMP_DIR
+from bmo.storage import save_json
+from bmo.log import get_log
+
+log = get_log("INSTAGRAM-WEB")
+
+SYSTEM_CHROMIUM = "/usr/bin/chromium"
+# The caption box: "Write a caption...", later "Add a caption...".
+CAPTION_BOX = ("div[aria-label='Write a caption...'], div[aria-label='Add a caption...'], "
+               "div[aria-label*='caption' i][contenteditable='true'], "
+               "div[contenteditable='true'][role='textbox']")
 
 try:
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
     HAS_PLAYWRIGHT = True
 except ImportError:
     HAS_PLAYWRIGHT = False
-    print("[INSTAGRAM-WEB] playwright not installed. Run: pip install playwright && playwright install chromium", flush=True)
+    log.warning("playwright not installed. Run: pip install playwright (and: sudo apt install chromium)")
 
 
 class InstagramWebPoster:
@@ -55,14 +65,21 @@ class InstagramWebPoster:
         if not HAS_PLAYWRIGHT:
             return False
         try:
-            print(f"[INSTAGRAM-WEB] Starting Playwright browser (headless={self.headless})...", flush=True)
+            log.info(f"Starting Playwright browser (headless={self.headless})...")
             self._pw = sync_playwright().start()
 
             # Use a real Android device fingerprint — Instagram barely detects this
             device = self._pw.devices["Pixel 5"]
 
+            # Playwright's own Chromium can't decode H.264, and Instagram's uploader reads
+            # the video in the browser: videos go through the system Chromium, which can.
+            # It also stands in when Playwright's own was never downloaded.
+            own = os.path.exists(self._pw.chromium.executable_path)
+            exe = (SYSTEM_CHROMIUM if (getattr(self, "_need_video", False) or not own)
+                   and os.path.exists(SYSTEM_CHROMIUM) else None)
             self._browser = self._pw.chromium.launch(
                 headless=self.headless,
+                executable_path=exe,
                 args=[
                     "--no-sandbox",
                     "--disable-dev-shm-usage",
@@ -88,7 +105,7 @@ class InstagramWebPoster:
             self._page = self._context.new_page()
             return True
         except Exception as e:
-            print(f"[INSTAGRAM-WEB] Browser start failed: {e}", flush=True)
+            log.warning(f"Browser start failed: {e}")
             return False
 
 
@@ -107,9 +124,8 @@ class InstagramWebPoster:
     # ── Cookie management ─────────────────────────────────────────────────────
     def _save_cookies(self):
         cookies = self._context.cookies()
-        with open(COOKIES_FILE, "w") as f:
-            json.dump(cookies, f, indent=2)
-        print(f"[INSTAGRAM-WEB] Cookies saved ({len(cookies)} cookies).", flush=True)
+        save_json(COOKIES_FILE, cookies, private=True)
+        log.info(f"Cookies saved ({len(cookies)} cookies).")
 
     def _load_cookies(self) -> bool:
         if not os.path.exists(COOKIES_FILE):
@@ -118,10 +134,10 @@ class InstagramWebPoster:
             with open(COOKIES_FILE) as f:
                 cookies = json.load(f)
             self._context.add_cookies(cookies)
-            print(f"[INSTAGRAM-WEB] Loaded {len(cookies)} saved cookies.", flush=True)
+            log.info(f"Loaded {len(cookies)} saved cookies.")
             return True
         except Exception as e:
-            print(f"[INSTAGRAM-WEB] Cookie load failed: {e}", flush=True)
+            log.warning(f"Cookie load failed: {e}")
             return False
 
     def _is_logged_in(self, force_goto: bool = True):
@@ -145,21 +161,22 @@ class InstagramWebPoster:
             if "accounts/login" in self._page.url:
                 return False
 
-            # If we see a login button, we are NOT logged in
-            if self._page.locator("button:has-text('Log in')").count() > 0:
-                return False
-            if self._page.locator("text='Log in'").count() > 0:
-                return False
+            # Anything from a sign-in screen means we're NOT logged in. Newer Instagram
+            # shows "Continue as <name>" / "Use another profile" with no "Log in" button.
+            for sel in ("button:has-text('Log in')", "text='Log in'", "text='Use another profile'",
+                        "text='Create new account'", "input[name='password']"):
+                if self._page.locator(sel).count() > 0:
+                    return False
 
             return True
         except Exception as e:
-            print(f"[INSTAGRAM-WEB] Login check failed (transient?): {e}", flush=True)
+            log.warning(f"Login check failed (transient?): {e}")
             return None
 
     # ── Login ─────────────────────────────────────────────────────────────────
     def login(self) -> bool:
         """Log in and save cookies. Returns True on success."""
-        print("[INSTAGRAM-WEB] Logging in via browser...", flush=True)
+        log.info("Logging in via browser...")
         try:
             page = self._page
 
@@ -174,7 +191,7 @@ class InstagramWebPoster:
                     btn = page.locator(f"button:has-text('{consent_text}')").first
                     if btn.is_visible(timeout=2000):
                         btn.click()
-                        print(f"[INSTAGRAM-WEB] Dismissed cookie consent: {consent_text}", flush=True)
+                        log.info(f"Dismissed cookie consent: {consent_text}")
                         time.sleep(2)
                         break
                 except Exception:
@@ -183,7 +200,7 @@ class InstagramWebPoster:
             # Save debug screenshot so we can see what loaded
             shot = os.path.join(_IG_TMP_DIR, "ig_login_debug.png")
             page.screenshot(path=shot)
-            print(f"[INSTAGRAM-WEB] Debug screenshot: {shot}", flush=True)
+            log.info(f"Debug screenshot: {shot}")
 
 
             # Try multiple selector strategies for username field
@@ -197,7 +214,7 @@ class InstagramWebPoster:
                 try:
                     page.wait_for_selector(sel, timeout=8000)
                     username_sel = sel
-                    print(f"[INSTAGRAM-WEB] Found username field: {sel}", flush=True)
+                    log.info(f"Found username field: {sel}")
                     break
                 except Exception:
                     continue
@@ -205,7 +222,7 @@ class InstagramWebPoster:
             if not username_sel:
                 # Take another screenshot to show what's on page
                 page.screenshot(path=shot)
-                print(f"[INSTAGRAM-WEB] Could not find login form. See: {shot}", flush=True)
+                log.warning(f"Could not find login form. See: {shot}")
                 return False
 
             # Fill username
@@ -228,7 +245,7 @@ class InstagramWebPoster:
                     continue
 
             if not pwd_sel:
-                print("[INSTAGRAM-WEB] Could not find password field.", flush=True)
+                log.warning("Could not find password field.")
                 return False
 
             page.click(pwd_sel)
@@ -248,18 +265,18 @@ class InstagramWebPoster:
                 try:
                     btn = page.locator(sel).first
                     if btn.count() > 0:
-                        print(f"[INSTAGRAM-WEB] Clicking login button: {sel}", flush=True)
+                        log.info(f"Clicking login button: {sel}")
                         btn.click(force=True, timeout=3000)
                         clicked = True
                         break
                 except Exception as e:
-                    print(f"[INSTAGRAM-WEB] Failed clicking with selector {sel}: {e}", flush=True)
+                    log.warning(f"Failed clicking with selector {sel}: {e}")
                     continue
 
             # Fallback 1: Direct JavaScript click fallback
             time.sleep(1)
             if "accounts/login" in page.url:
-                print("[INSTAGRAM-WEB] Still on login page. Trying direct JavaScript click fallback...", flush=True)
+                log.info("Still on login page. Trying direct JavaScript click fallback...")
                 try:
                     js_clicked = page.evaluate("""
                         () => {
@@ -277,48 +294,48 @@ class InstagramWebPoster:
                         }
                     """)
                     if js_clicked:
-                        print(f"[INSTAGRAM-WEB] JS click fallback successfully triggered on: {js_clicked}", flush=True)
+                        log.info(f"JS click fallback successfully triggered on: {js_clicked}")
                     else:
-                        print("[INSTAGRAM-WEB] JS click fallback could not find any button.", flush=True)
+                        log.warning("JS click fallback could not find any button.")
                 except Exception as e:
-                    print(f"[INSTAGRAM-WEB] JS click fallback error: {e}", flush=True)
+                    log.warning(f"JS click fallback error: {e}")
 
             # Fallback 2: Enter key press
             time.sleep(1)
             if "accounts/login" in page.url:
-                print("[INSTAGRAM-WEB] Still on login page. Sending Enter key to password field to force submit...", flush=True)
+                log.info("Still on login page. Sending Enter key to password field to force submit...")
                 try:
                     page.focus(pwd_sel)
                     page.press(pwd_sel, "Enter")
                 except Exception as e:
-                    print(f"[INSTAGRAM-WEB] Failed to send Enter key: {e}", flush=True)
+                    log.warning(f"Failed to send Enter key: {e}")
 
             # Wait for navigation away from accounts/login
-            print("[INSTAGRAM-WEB] Waiting for post-submit navigation...", flush=True)
+            log.info("Waiting for post-submit navigation...")
             try:
                 page.wait_for_url(lambda url: "accounts/login" not in url, timeout=15000)
-                print(f"[INSTAGRAM-WEB] Navigated away from login page. New URL: {page.url}", flush=True)
+                log.info(f"Navigated away from login page. New URL: {page.url}")
             except Exception as e:
-                print(f"[INSTAGRAM-WEB] Timed out waiting for URL change: {e}. Current URL: {page.url}", flush=True)
+                log.warning(f"Timed out waiting for URL change: {e}. Current URL: {page.url}")
 
             # Let's wait a couple seconds for JS to process any post-login screens
             time.sleep(5)
             page.screenshot(path=shot)
-            print(f"[INSTAGRAM-WEB] Post-login screenshot: {shot}", flush=True)
+            log.info(f"Post-login screenshot: {shot}")
 
             # Check if security challenge occurred
             if "challenge" in page.url:
-                print("[INSTAGRAM-WEB] ⚠ SECURITY CHALLENGE/CHECKPOINT DETECTED! Instagram is requesting verification.", flush=True)
-                print(f"[INSTAGRAM-WEB] Please check screenshot: {shot}", flush=True)
+                log.error("SECURITY CHALLENGE/CHECKPOINT DETECTED! Instagram is requesting verification.")
+                log.warning(f"Please check screenshot: {shot}")
 
             # Check for visible error messages if still on login page
             if "accounts/login" in page.url:
-                print("[INSTAGRAM-WEB] ✗ Still on login page. Checking for visible error messages...", flush=True)
+                log.error("Still on login page. Checking for visible error messages...")
                 for err_sel in ["#loginForm p[role='alert']", "[role='alert']", "text='incorrect'"]:
                     try:
                         err_el = page.locator(err_sel).first
                         if err_el.is_visible(timeout=2000):
-                            print(f"[INSTAGRAM-WEB] Alert found on page: {err_el.text_content()}", flush=True)
+                            log.warning(f"Alert found on page: {err_el.text_content()}")
                     except Exception:
                         pass
 
@@ -336,34 +353,34 @@ class InstagramWebPoster:
             if self._is_logged_in(force_goto=False):
                 self._save_cookies()
                 self.logged_in = True
-                print("[INSTAGRAM-WEB] ✓ Login successful! Cookies saved.", flush=True)
+                log.info("✓ Login successful! Cookies saved.")
                 return True
             # Fallback with forced goto just in case
             elif self._is_logged_in(force_goto=True):
                 self._save_cookies()
                 self.logged_in = True
-                print("[INSTAGRAM-WEB] ✓ Login successful on fallback check! Cookies saved.", flush=True)
+                log.info("✓ Login successful on fallback check! Cookies saved.")
                 return True
             else:
-                print("[INSTAGRAM-WEB] ✗ Still not logged in after submit.", flush=True)
+                log.error("Still not logged in after submit.")
                 return False
 
         except Exception as e:
-            print(f"[INSTAGRAM-WEB] Login error: {e}", flush=True)
+            log.error(f"Login error: {e}")
             return False
 
     def connect(self) -> bool:
         """Verify credentials. Browser is opened on-demand for actions."""
         if self.username and self.password:
             self.logged_in = True
-            print("[INSTAGRAM-WEB] Connected (lazy/on-demand browser enabled).", flush=True)
+            log.info("Connected (lazy/on-demand browser enabled).")
             return True
-        print("[INSTAGRAM-WEB] Connection failed: missing credentials.", flush=True)
+        log.warning("Connection failed: missing credentials.")
         return False
 
     def _execute_with_browser(self, func, *args):
         """Helper to run a browser action with a temporary Playwright instance to save memory and CPU."""
-        print("[INSTAGRAM-WEB] Launching on-demand Chromium browser...", flush=True)
+        log.info("Launching on-demand Chromium browser...")
         t_start = time.time()
         
         # 1. Start browser
@@ -377,14 +394,18 @@ class InstagramWebPoster:
         if login_check is True:
             logged_in = True
             self.logged_in = True
-            print("[INSTAGRAM-WEB] ✓ Restored session from cookies.", flush=True)
+            log.info("✓ Restored session from cookies.")
         elif login_check is None:
             # Couldn't verify due to a transient error — the cookies might
             # still be perfectly good, so don't delete them or attempt a
             # fresh automated login (which Instagram is likely to challenge).
-            print("[INSTAGRAM-WEB] Could not verify session — leaving cookies in place, try again shortly.", flush=True)
+            log.warning("Could not verify session — leaving cookies in place, try again shortly.")
+        elif time.time() - getattr(self, "_login_failed_at", 0) < 6 * 3600:
+            # A password login failed lately: trying again every few minutes (the comment
+            # replier runs often) only makes Instagram suspicious.
+            log.warning("Logged out, and the last login attempt failed; not retrying yet.")
         else:
-            print("[INSTAGRAM-WEB] Cookies expired or missing — doing fresh login.", flush=True)
+            log.info("Cookies expired or missing — doing fresh login.")
             try:
                 os.remove(COOKIES_FILE)
             except Exception:
@@ -392,24 +413,25 @@ class InstagramWebPoster:
             if self.login():
                 logged_in = True
                 self.logged_in = True
+            else:
+                self._login_failed_at = time.time()
 
         if not logged_in:
             self.stop()
-            return "Instagram login failed."
+            return ("Instagram login failed: Instagram logged BMO out. Import a fresh session with "
+                    "bmo/tools/import_playwright_session.py.")
 
         # 3. Execute the function
         try:
-            print(f"[INSTAGRAM-WEB] Executing browser action: {func.__name__}...", flush=True)
+            log.info(f"Executing browser action: {func.__name__}...")
             res = func(*args)
         except Exception as e:
-            import traceback
-            tb = traceback.format_exc()
-            print(f"[INSTAGRAM-WEB] Browser action failed: {e}\n{tb}", flush=True)
+            log.exception(f"Browser action failed: {e}")
             res = f"Instagram action failed: {e}"
         finally:
             # 4. Stop browser completely to free up 100% of memory and CPU!
             self.stop()
-            print(f"[INSTAGRAM-WEB] Closed on-demand browser. Active time: {time.time()-t_start:.1f}s", flush=True)
+            log.info(f"Closed on-demand browser. Active time: {time.time()-t_start:.1f}s")
 
         return res
 
@@ -417,13 +439,13 @@ class InstagramWebPoster:
     def post_photo(self, image_path: str, caption: str) -> str:
         return self._execute_with_browser(self._post_photo_impl, image_path, caption)
 
-    def _post_photo_impl(self, image_path: str, caption: str) -> str:
+    def _post_photo_impl(self, image_path: str, caption: str, dry_run: bool = False) -> str:
         if not self.logged_in:
             return "Instagram browser not connected."
         if not os.path.exists(image_path):
             return f"Image not found: {image_path}"
         try:
-            print(f"[INSTAGRAM-WEB] Posting photo using DESKTOP flow: {image_path}", flush=True)
+            log.info(f"Posting photo using DESKTOP flow: {image_path}")
             
             # Create a dedicated Desktop context to bypass mobile PWA weirdness
             desktop_context = self._browser.new_context(
@@ -465,7 +487,7 @@ class InstagramWebPoster:
                 post_submenu = page.get_by_text("Post", exact=True).first
                 if post_submenu.is_visible(timeout=2000):
                     post_submenu.click(force=True)
-                    print("[INSTAGRAM-WEB] Selected 'Post' from Create submenu.", flush=True)
+                    log.info("Selected 'Post' from Create submenu.")
                     time.sleep(2)
             except Exception as e:
                 desktop_context.close()
@@ -477,7 +499,7 @@ class InstagramWebPoster:
                 file_input = page.locator("input[type='file']").first
                 file_input.wait_for(state="attached", timeout=5000)
                 file_input.set_input_files(image_path)
-                print("[INSTAGRAM-WEB] Uploaded photo via Desktop UI.", flush=True)
+                log.info("Uploaded photo via Desktop UI.")
                 time.sleep(3)
             except Exception as e:
                 desktop_context.close()
@@ -489,39 +511,193 @@ class InstagramWebPoster:
                     page.get_by_role("button", name="Next").first.click()
                     time.sleep(2)
                 except Exception as e:
-                    print(f"[INSTAGRAM-WEB] Warning: Desktop Next ({step}) button not found: {e}", flush=True)
+                    log.warning(f"Desktop Next ({step}) button not found: {e}")
 
             # Add caption
             try:
-                caption_box = page.locator("div[aria-label='Write a caption...']").first
+                caption_box = page.locator(CAPTION_BOX).first
                 caption_box.click()
                 caption_box.fill(caption)
-                print("[INSTAGRAM-WEB] Filled caption.", flush=True)
+                caption_box.press("End")
+                caption_box.type(" ")   # closes the hashtag suggestions the last tag opened
+                log.info("Filled caption.")
                 time.sleep(1)
             except Exception as e:
-                print(f"[INSTAGRAM-WEB] Caption error on desktop: {e}", flush=True)
+                log.warning(f"Caption error on desktop: {e}")
+
+            if dry_run:   # stop before anything is published
+                page.screenshot(path=os.path.join(_IG_TMP_DIR, "photo_dry_run.png"))
+                share = page.get_by_role("button", name="Share").first
+                visible = share.is_visible(timeout=3000)
+                desktop_context.close()
+                return f"dry run: ready to share (Share button visible: {visible})"
 
             # Click Share
             try:
                 page.get_by_role("button", name="Share").first.click()
-                print("[INSTAGRAM-WEB] Clicked Share button.", flush=True)
-                # Wait for upload to complete
-                time.sleep(10)
+                log.info("Clicked Share button.")
             except Exception as e:
                 desktop_context.close()
                 return f"Instagram post failed: Could not click Share on desktop. {e}"
+
+            # Instagram says when it's done; don't claim it before that.
+            shared = False
+            for _ in range(30):
+                try:
+                    if page.get_by_text("Your post has been shared", exact=False).first.is_visible(timeout=500) \
+                            or page.get_by_text("Post shared", exact=False).first.is_visible(timeout=500):
+                        shared = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(2)
 
             # Clean up
             self._context.add_cookies(desktop_context.cookies())
             self._save_cookies()
             desktop_context.close()
 
-            print("[INSTAGRAM-WEB] ✓ Photo posted via Desktop flow!", flush=True)
+            if not shared:
+                log.warning("Photo: no 'shared' message after a minute.")
+                return "Instagram post may still be uploading. Check the app in a minute."
+            log.info("✓ Photo posted via Desktop flow!")
             return "Instagram post published! ✓"
 
         except Exception as e:
-            print(f"[INSTAGRAM-WEB] Post error: {e}", flush=True)
+            log.error(f"Post error: {e}")
             return f"Instagram post failed: {e}"
+
+    # ── Post a reel (a video, through the desktop "Create" flow) ─────────────
+    def post_reel(self, video_path: str, caption: str) -> str:
+        self._need_video = True
+        try:
+            return self._execute_with_browser(self._post_reel_impl, video_path, caption)
+        finally:
+            self._need_video = False
+
+    def _post_reel_impl(self, video_path: str, caption: str, dry_run: bool = False) -> str:
+        """Instagram's web upload shares every video as a reel. Same steps as a photo,
+        plus the "videos are now reels" notice and a longer wait while it uploads.
+        dry_run stops before Share (to check the steps still match Instagram's page).
+        A failed step leaves a screenshot in ig_tmp/reel_failed.png."""
+        page = None
+
+        def failed(msg):
+            try:
+                page.screenshot(path=os.path.join(_IG_TMP_DIR, "reel_failed.png"))
+            except Exception:
+                pass
+            log.info(f"Reel: {msg}")
+            return f"Instagram reel failed: {msg}"
+        if not self.logged_in:
+            return "Instagram browser not connected."
+        if not os.path.exists(video_path):
+            return f"Video not found: {video_path}"
+        ctx = self._browser.new_context(
+            viewport={"width": 1280, "height": 800},
+            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                       "Chrome/114.0.0.0 Safari/537.36",
+            locale="en-US")
+        try:
+            ctx.add_cookies(self._context.cookies())
+            page = ctx.new_page()
+            log.info(f"Posting reel: {video_path}")
+            try:
+                page.goto(self.IG_URL, timeout=20000)
+                page.wait_for_load_state("networkidle", timeout=5000)
+            except Exception:
+                pass
+            time.sleep(2)
+            for text in ["Not now", "Not Now", "Cancel"]:
+                try:
+                    page.locator(f"text='{text}'").last.click(timeout=2000, force=True)
+                    time.sleep(1)
+                except Exception:
+                    pass
+
+            try:
+                create = page.get_by_text("Create", exact=True).first
+                if not create.is_visible(timeout=3000):
+                    create = page.locator("svg[aria-label='New post'], svg[aria-label='New Post']").locator("..").first
+                create.click(force=True)
+                time.sleep(2)
+                post = page.get_by_text("Post", exact=True).first
+                if post.is_visible(timeout=2000):
+                    post.click(force=True)
+                    time.sleep(2)
+            except Exception as e:
+                return failed(f"could not open Create. {e}")
+
+            try:
+                file_input = page.locator("input[type='file']").first
+                file_input.wait_for(state="attached", timeout=8000)
+                file_input.set_input_files(video_path)
+                log.info("Video chosen.")
+                time.sleep(5)
+            except Exception as e:
+                return failed(f"could not choose the video. {e}")
+
+            # "Video posts are now shared as reels" -> OK
+            try:
+                page.get_by_role("button", name="OK").first.click(timeout=4000)
+                time.sleep(1)
+            except Exception:
+                pass
+
+            # Crop -> Edit (cover, trim) -> caption
+            for step in ("crop", "edit"):
+                try:
+                    page.get_by_role("button", name="Next").first.click(timeout=15000)
+                    time.sleep(3)
+                except Exception as e:
+                    log.warning(f"Reel: no Next on the {step} step: {e}")
+
+            try:
+                box = page.locator(CAPTION_BOX).first
+                box.click(timeout=8000)
+                box.fill(caption)
+                box.press("End")
+                box.type(" ")      # closes the hashtag suggestions the last tag opened
+                time.sleep(1)
+                log.info(f"Reel caption filled ({len(box.inner_text())} chars).")
+            except Exception as e:
+                log.warning(f"Reel caption error: {e}")
+
+            if dry_run:
+                page.screenshot(path=os.path.join(_IG_TMP_DIR, "reel_dry_run.png"))
+                share = page.get_by_role("button", name="Share").first
+                return f"dry run: ready to share (Share button visible: {share.is_visible(timeout=3000)})"
+            try:
+                page.get_by_role("button", name="Share").first.click(timeout=8000)
+                log.info("Reel: clicked Share, uploading...")
+            except Exception as e:
+                return failed(f"could not click Share. {e}")
+
+            # Uploading a video takes a while; Instagram says when it's done.
+            done = False
+            for _ in range(60):
+                try:
+                    if page.get_by_text("Your reel has been shared", exact=False).first.is_visible(timeout=500) \
+                            or page.get_by_text("Reel shared", exact=False).first.is_visible(timeout=500):
+                        done = True
+                        break
+                except Exception:
+                    pass
+                time.sleep(2)
+            self._context.add_cookies(ctx.cookies())
+            self._save_cookies()
+            if done:
+                log.info("✓ Reel posted!")
+                return "Instagram reel published! ✓"
+            failed("no 'shared' message after 2 minutes")
+            return "Instagram reel may still be uploading. Check the app in a minute."
+        except Exception as e:
+            return failed(str(e))
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
 
     # ── Post story ────────────────────────────────────────────────────────────
     def post_story(self, image_path: str) -> str:
@@ -533,7 +709,7 @@ class InstagramWebPoster:
         if not os.path.exists(image_path):
             return f"Image not found: {image_path}"
         try:
-            print(f"[INSTAGRAM-WEB] Posting story: {image_path}", flush=True)
+            log.info(f"Posting story: {image_path}")
             page = self._page
 
             page.goto(self.IG_URL, timeout=15000)
@@ -545,7 +721,7 @@ class InstagramWebPoster:
                 try:
                     popup_btn = page.locator(f"text='{popup_text}'").last
                     popup_btn.click(timeout=2000, force=True)
-                    print(f"[INSTAGRAM-WEB] Dismissed popup: {popup_text}", flush=True)
+                    log.info(f"Dismissed popup: {popup_text}")
                     time.sleep(1)
                 except Exception:
                     pass
@@ -581,19 +757,19 @@ class InstagramWebPoster:
             uploaded = False
             def handle_file_chooser(file_chooser):
                 try:
-                    print(f"[INSTAGRAM-WEB] Intercepted file chooser event page-wide! Setting files...", flush=True)
+                    log.info(f"Intercepted file chooser event page-wide! Setting files...")
                     file_chooser.set_files(image_path)
                     nonlocal uploaded
                     uploaded = True
-                    print("[INSTAGRAM-WEB] Page-wide file chooser successfully processed!", flush=True)
+                    log.info("Page-wide file chooser successfully processed!")
                 except Exception as ex:
-                    print(f"[INSTAGRAM-WEB] Error setting files on intercepted chooser: {ex}", flush=True)
+                    log.warning(f"Error setting files on intercepted chooser: {ex}")
 
             page.on("filechooser", handle_file_chooser)
 
             # 2. Path A: Direct DOM input injection (Safe, Fast, Bypasses all clicks)
             try:
-                print("[INSTAGRAM-WEB] Analyzing DOM file inputs for direct injection...", flush=True)
+                log.info("Analyzing DOM file inputs for direct injection...")
                 inputs_info = page.evaluate("""
                     () => {
                         const inputs = Array.from(document.querySelectorAll("input[type='file']"));
@@ -626,7 +802,7 @@ class InstagramWebPoster:
                     }
                 """)
                 
-                print(f"[INSTAGRAM-WEB] Found DOM file inputs: {inputs_info}", flush=True)
+                log.info(f"Found DOM file inputs: {inputs_info}")
                 
                 # Order the inputs by suitability for story:
                 candidate_indices = []
@@ -645,7 +821,7 @@ class InstagramWebPoster:
                 # Direct injection loop
                 for idx in candidate_indices:
                     try:
-                        print(f"[INSTAGRAM-WEB] Trying direct injection on input index {idx}...", flush=True)
+                        log.info(f"Trying direct injection on input index {idx}...")
                         page.locator("input[type='file']").nth(idx).set_input_files(image_path)
                         time.sleep(4)
                         
@@ -660,18 +836,18 @@ class InstagramWebPoster:
                             }
                         """)
                         if composer_loaded:
-                            print(f"[INSTAGRAM-WEB] Direct injection on input index {idx} succeeded! Story composer loaded.", flush=True)
+                            log.info(f"Direct injection on input index {idx} succeeded! Story composer loaded.")
                             uploaded = True
                             break
                     except Exception as e:
-                        print(f"[INSTAGRAM-WEB] Direct injection on input index {idx} failed: {e}", flush=True)
+                        log.warning(f"Direct injection on input index {idx} failed: {e}")
             except Exception as e:
-                print(f"[INSTAGRAM-WEB] DOM file input analysis failed: {e}", flush=True)
+                log.warning(f"DOM file input analysis failed: {e}")
 
             # 3. Path B: Direct "Your story" bubble click (Protected by page-wide interceptor)
             if not uploaded:
                 try:
-                    print("[INSTAGRAM-WEB] Direct injection didn't trigger composer. Clicking 'Your story' bubble...", flush=True)
+                    log.info("Direct injection didn't trigger composer. Clicking 'Your story' bubble...")
                     your_story_btn = page.locator("text='Your story'").first
                     if your_story_btn.is_visible(timeout=3000):
                         your_story_btn.click(force=True, timeout=3000)
@@ -681,10 +857,10 @@ class InstagramWebPoster:
                                 break
                             time.sleep(0.5)
                         if uploaded:
-                            print("[INSTAGRAM-WEB] Direct bubble click upload succeeded!", flush=True)
+                            log.info("Direct bubble click upload succeeded!")
                             time.sleep(3)
                 except Exception as e:
-                    print(f"[INSTAGRAM-WEB] Bubble click upload failed/bypassed: {e}", flush=True)
+                    log.warning(f"Bubble click upload failed/bypassed: {e}")
 
             # 4. Path C: Standard '+' click & 'Story' menu selection (Protected by page-wide interceptor)
             if not uploaded:
@@ -701,7 +877,7 @@ class InstagramWebPoster:
                         plus_btn = page.locator(sel).first
                         parent = plus_btn.locator("xpath=./ancestor::button[1] | ./ancestor::div[@role='button'][1] | .").first
                         if parent.count() > 0 and parent.is_visible():
-                            print(f"[INSTAGRAM-WEB] Clicking '+' icon button natively with selector: {sel}", flush=True)
+                            log.info(f"Clicking '+' icon button natively with selector: {sel}")
                             parent.click(force=True, timeout=3000)
                             clicked_plus = True
                             break
@@ -710,7 +886,7 @@ class InstagramWebPoster:
 
                 # JS click fallback for '+' button
                 if not clicked_plus:
-                    print("[INSTAGRAM-WEB] Trying JS fallback to click '+' button...", flush=True)
+                    log.info("Trying JS fallback to click '+' button...")
                     try:
                         js_plus = page.evaluate("""
                             () => {
@@ -727,13 +903,13 @@ class InstagramWebPoster:
                         """)
                         if js_plus:
                             clicked_plus = True
-                            print("[INSTAGRAM-WEB] '+' button clicked via JS fallback.", flush=True)
+                            log.info("'+' button clicked via JS fallback.")
                     except Exception as e:
-                        print(f"[INSTAGRAM-WEB] JS '+' click failed: {e}", flush=True)
+                        log.warning(f"JS '+' click failed: {e}")
 
                 # Bottom bar geometry clicker fallback for '+' button
                 if not clicked_plus:
-                    print("[INSTAGRAM-WEB] Trying bottom bar geometry clicker as fallback...", flush=True)
+                    log.info("Trying bottom bar geometry clicker as fallback...")
                     try:
                         geom_clicked = page.evaluate("""
                             () => {
@@ -765,17 +941,17 @@ class InstagramWebPoster:
                             }
                         """)
                         if geom_clicked:
-                            print(f"[INSTAGRAM-WEB] '+' clicked via bottom bar geometry: {geom_clicked}", flush=True)
+                            log.info(f"'+' clicked via bottom bar geometry: {geom_clicked}")
                             clicked_plus = True
                     except Exception as e:
-                        print(f"[INSTAGRAM-WEB] Geometry bottom bar click failed: {e}", flush=True)
+                        log.warning(f"Geometry bottom bar click failed: {e}")
 
                 # Wait 2 seconds for popup menu to render
                 time.sleep(2)
 
                 # Click "Story" menu option natively
                 try:
-                    print("[INSTAGRAM-WEB] Clicking 'Story' option in popup...", flush=True)
+                    log.info("Clicking 'Story' option in popup...")
                     story_btn = page.locator("text='Story'").last
                     story_btn.click(force=True, timeout=3000)
                     for _ in range(10):
@@ -783,16 +959,16 @@ class InstagramWebPoster:
                             break
                         time.sleep(0.5)
                     if uploaded:
-                        print("[INSTAGRAM-WEB] Story menu click upload succeeded!", flush=True)
+                        log.info("Story menu click upload succeeded!")
                         time.sleep(3)
                 except Exception as e:
-                    print(f"[INSTAGRAM-WEB] 'Story' menu click failed: {e}", flush=True)
+                    log.warning(f"'Story' menu click failed: {e}")
 
             # 5. Path D: Absolute Fallbacks (No clicks, direct input population)
             if not uploaded:
                 try:
                     page.locator("input[type='file']").last.set_input_files(image_path)
-                    print("[INSTAGRAM-WEB] Fallback direct injection into last input succeeded.", flush=True)
+                    log.info("Fallback direct injection into last input succeeded.")
                     uploaded = True
                     time.sleep(3)
                 except Exception:
@@ -801,13 +977,13 @@ class InstagramWebPoster:
             if not uploaded:
                 try:
                     page.locator("input[type='file']").first.set_input_files(image_path)
-                    print("[INSTAGRAM-WEB] Fallback direct injection into first input succeeded.", flush=True)
+                    log.info("Fallback direct injection into first input succeeded.")
                     uploaded = True
                     time.sleep(3)
                 except Exception as ex:
                     shot = os.path.join(_IG_TMP_DIR, "ig_create_debug.png")
                     page.screenshot(path=shot)
-                    print(f"[INSTAGRAM-WEB] Direct story file upload fallback failed: {ex}. See {shot}", flush=True)
+                    log.warning(f"Direct story file upload fallback failed: {ex}. See {shot}")
                     return "Instagram story failed: Could not upload file."
 
             # Switch to Story tab if it appears
@@ -830,7 +1006,7 @@ class InstagramWebPoster:
                     break
 
             # Wait for upload to complete and preview to show
-            print("[INSTAGRAM-WEB] Waiting for story preview to render...", flush=True)
+            log.info("Waiting for story preview to render...")
             time.sleep(8)
 
             # Share (Retry loop with JavaScript)
@@ -841,15 +1017,15 @@ class InstagramWebPoster:
                 try:
                     share_btn = page.locator(f"text='{text_val}'").last
                     if share_btn.is_visible(timeout=2000):
-                        print(f"[INSTAGRAM-WEB] Found final share button natively: '{text_val}'. Clicking...", flush=True)
+                        log.info(f"Found final share button natively: '{text_val}'. Clicking...")
                         share_btn.click(force=True)
                         shared = True
                         break
                 except Exception as e:
-                    print(f"[INSTAGRAM-WEB] Direct Python share click failed for '{text_val}': {e}", flush=True)
+                    log.warning(f"Direct Python share click failed for '{text_val}': {e}")
 
             if not shared:
-                print("[INSTAGRAM-WEB] Native share buttons not visible/clickable. Proceeding to JS-based solver...", flush=True)
+                log.info("Native share buttons not visible/clickable. Proceeding to JS-based solver...")
                 for attempt in range(8):
                     try:
                         js_code = """
@@ -975,27 +1151,27 @@ class InstagramWebPoster:
                         """
                         clicked_txt = page.evaluate(js_code)
                         if clicked_txt:
-                            print(f"[INSTAGRAM-WEB] Clicked share button: '{clicked_txt}'", flush=True)
+                            log.info(f"Clicked share button: '{clicked_txt}'")
                             shared = True
                             break
                     except Exception as e:
-                        print(f"[INSTAGRAM-WEB] Share button click attempt failed: {e}", flush=True)
+                        log.warning(f"Share button click attempt failed: {e}")
                     time.sleep(2)
 
             if not shared:
                 dom_dump = os.path.join(_IG_TMP_DIR, "ig_share_debug.html")
                 with open(dom_dump, "w") as f:
                     f.write(page.content())
-                print(f"[INSTAGRAM-WEB] Could not find final share button. See {dom_dump}", flush=True)
+                log.warning(f"Could not find final share button. See {dom_dump}")
                 page.keyboard.press("Enter")
 
             time.sleep(5)
             self._save_cookies()
-            print("[INSTAGRAM-WEB] ✓ Story posted!", flush=True)
+            log.info("✓ Story posted!")
             return "Instagram story posted! ✓"
 
         except Exception as e:
-            print(f"[INSTAGRAM-WEB] Story error: {e}", flush=True)
+            log.error(f"Story error: {e}")
             return f"Instagram story failed: {e}"
 
     def get_followers(self) -> str:

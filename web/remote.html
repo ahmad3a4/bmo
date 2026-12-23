@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#37a77e">
+<title>Talk to BMO</title>
+<style>
+  :root {
+    --teal: #5ce6b0; --teal-dark: #37a77e; --screen: #82D4A4; --bezel: #1a4d3a;
+    --ink: #113333; --yellow: #f8c92a; --red: #ea455a; --blue: #366bc5; --card: #ffffffee;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    min-height: 100vh; color: var(--ink);
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Tahoma, sans-serif;
+    background: radial-gradient(circle at top left, var(--teal), var(--teal-dark));
+    padding: max(14px, env(safe-area-inset-top)) 14px 24px;
+  }
+  .wrap { max-width: 460px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+
+  /* BMO's face, which follows what BMO is doing */
+  .bmo { display: flex; align-items: center; gap: 14px; }
+  .screen {
+    width: 92px; height: 70px; border-radius: 14px; background: var(--screen);
+    border: 5px solid var(--bezel); position: relative; flex: none;
+  }
+  .eye { position: absolute; top: 20px; width: 9px; height: 12px; background: var(--ink); border-radius: 50%;
+         transition: height .2s; }
+  .eye.l { left: 24px; } .eye.r { right: 24px; }
+  .mouth { position: absolute; left: 50%; top: 40px; width: 26px; height: 10px; transform: translateX(-50%);
+           border: 3px solid var(--ink); border-top: none; border-radius: 0 0 20px 20px; transition: all .2s; }
+  .speak .mouth { height: 14px; background: #2b6650; animation: talk .35s infinite alternate; }
+  .think .eye { height: 4px; top: 24px; }
+  .listen .eye { height: 15px; top: 18px; }
+  @keyframes talk { to { height: 5px; } }
+  .who h1 { font-size: 22px; color: #fff; text-shadow: 0 1px 2px #0003; }
+  .who .state { font-size: 14px; color: #eafff6; }
+
+  .card { background: var(--card); border-radius: 16px; padding: 14px; box-shadow: 0 4px 14px #0002; }
+  label { font-size: 13px; color: #335; display: block; margin-bottom: 4px; }
+  input, textarea {
+    width: 100%; border: 2px solid #cfe9df; border-radius: 12px; padding: 10px 12px;
+    font: inherit; color: var(--ink); background: #fff; outline: none;
+  }
+  input:focus, textarea:focus { border-color: var(--teal-dark); }
+  textarea { resize: none; height: 84px; margin-top: 10px; }
+  .count { font-size: 12px; color: #678; text-align: end; margin-top: 2px; }
+  .row { display: flex; gap: 8px; margin-top: 10px; }
+  button {
+    font: inherit; font-weight: 600; border: none; border-radius: 12px; padding: 12px 10px;
+    cursor: pointer; flex: 1; color: #fff; background: var(--blue); transition: transform .08s, opacity .2s;
+  }
+  button:active { transform: scale(.96); }
+  button:disabled { opacity: .45; }
+  button.say { background: var(--teal-dark); }
+  .quick { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+  .quick button { background: #fff; color: var(--ink); border: 2px solid #cfe9df; padding: 10px 4px; font-size: 14px; }
+  .quick button .e { display: block; font-size: 24px; line-height: 1.2; }
+
+  .toast { min-height: 20px; font-size: 14px; text-align: center; color: #fff; font-weight: 600; }
+  .toast.bad { color: #ffe1e5; }
+
+  .feed { display: flex; flex-direction: column; gap: 8px; }
+  .msg { background: var(--card); border-radius: 14px; padding: 10px 12px; }
+  .msg .top { font-size: 12px; color: #567; display: flex; justify-content: space-between; gap: 8px; }
+  .msg .q { margin-top: 3px; }
+  .msg .a { margin-top: 6px; padding: 8px 10px; background: #e5f8ef; border-radius: 10px; }
+  .msg .wait { color: #789; font-style: italic; }
+  .empty { color: #eafff6; text-align: center; font-size: 14px; padding: 8px; }
+  .lang { background: #fff3; color: #fff; flex: none; padding: 6px 10px; font-size: 13px; margin-inline-start: auto; }
+  .gone { text-align: center; color: #fff; padding: 40px 10px; font-size: 18px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app">
+  <div class="bmo">
+    <div class="screen" id="face"><div class="eye l"></div><div class="eye r"></div><div class="mouth"></div></div>
+    <div class="who">
+      <h1 data-t="title"></h1>
+      <div class="state" id="state"></div>
+    </div>
+    <button class="lang" id="lang">عربي</button>
+  </div>
+
+  <div class="card">
+    <label for="name" data-t="nameLabel"></label>
+    <input id="name" maxlength="20" autocomplete="nickname" dir="auto">
+    <textarea id="text" maxlength="200" dir="auto"></textarea>
+    <div class="count" id="count">0 / 200</div>
+    <div class="row">
+      <button id="ask" data-t="ask"></button>
+      <button id="say" class="say" data-t="say"></button>
+    </div>
+  </div>
+
+  <div class="quick" id="quick">
+    <button data-kind="joke"><span class="e">😂</span><span data-t="joke"></span></button>
+    <button data-kind="selfie"><span class="e">📸</span><span data-t="selfie"></span></button>
+    <button data-kind="happy"><span class="e">😄</span><span data-t="happy"></span></button>
+    <button data-kind="love"><span class="e">😍</span><span data-t="love"></span></button>
+    <button data-kind="sad"><span class="e">😢</span><span data-t="sad"></span></button>
+    <button data-kind="angry"><span class="e">😠</span><span data-t="angry"></span></button>
+    <button data-kind="surprised"><span class="e">😮</span><span data-t="surprised"></span></button>
+    <button data-kind="hi"><span class="e">👋</span><span data-t="hi"></span></button>
+  </div>
+
+  <div class="toast" id="toast"></div>
+  <div class="feed" id="feed"></div>
+</div>
+
+<script>
+(() => {
+  const T = {
+    en: { title: "Talk to BMO", nameLabel: "Your name", ph: "Ask BMO anything…", ask: "Ask BMO",
+          say: "BMO, say this", joke: "Joke", selfie: "Selfie", happy: "Happy", love: "Love", sad: "Sad",
+          angry: "Angry", surprised: "Wow", hi: "Hi!", sending: "Sending…", empty: "Nothing yet. Be the first!",
+          waiting: "In line…", speaking: "BMO is on it…", gone: "This link is old. Scan the QR code on BMO's screen again.",
+          offline: "Can't reach BMO. Are you on the same Wi-Fi?", other: "عربي",
+          s: { idle: "Ready", listen: "Listening…", think: "Thinking…", speak: "Talking…", warmup: "Waking up…", error: "Hmm…" },
+          k: { ask: "asked", say: "said", joke: "wants a joke", selfie: "wants a selfie", emo: "sent a face", hi: "says hi" },
+          someone: "Someone" },
+    ar: { title: "احكي مع بيمو", nameLabel: "اسمك", ph: "اسأل بيمو أي إشي…", ask: "اسأل بيمو",
+          say: "خلّي بيمو يحكيها", joke: "نكتة", selfie: "سيلفي", happy: "مبسوط", love: "حب", sad: "زعلان",
+          angry: "معصّب", surprised: "واو", hi: "مرحبا!", sending: "عم يبعت…", empty: "لسا ما في إشي. كون أول واحد!",
+          waiting: "بالدور…", speaking: "بيمو عم يحكي…", gone: "هاد الرابط قديم. امسح الكود اللي على شاشة بيمو كمان مرة.",
+          offline: "مش قادر أوصل لبيمو. إنت على نفس الواي فاي؟", other: "English",
+          s: { idle: "جاهز", listen: "عم يسمع…", think: "عم يفكر…", speak: "عم يحكي…", warmup: "عم يصحى…", error: "همم…" },
+          k: { ask: "سأل", say: "حكى", joke: "بدو نكتة", selfie: "بدو سيلفي", emo: "بعت وجه", hi: "بسلّم" },
+          someone: "حدا" },
+  };
+  const EMO = ["happy", "love", "sad", "angry", "surprised"];
+  const params = new URLSearchParams(location.search);
+  const key = params.get("k") || "";
+  const $ = id => document.getElementById(id);
+  let lang = localStorage.getItem("bmo_lang") || params.get("l") ||
+             ((navigator.language || "").startsWith("ar") ? "ar" : "en");
+  if (lang !== "ar") lang = "en";
+  let busy = false, gone = false, lastFeed = "";
+
+  function applyLang() {
+    const t = T[lang];
+    document.documentElement.lang = lang;
+    document.documentElement.dir = lang === "ar" ? "rtl" : "ltr";
+    document.querySelectorAll("[data-t]").forEach(el => el.textContent = t[el.dataset.t]);
+    $("text").placeholder = t.ph;
+    $("lang").textContent = t.other;
+    lastFeed = "";
+    poll();
+  }
+
+  function toast(msg, bad) {
+    const el = $("toast");
+    el.textContent = msg || "";
+    el.className = "toast" + (bad ? " bad" : "");
+    clearTimeout(toast.t);
+    if (msg) toast.t = setTimeout(() => el.textContent = "", 4000);
+  }
+
+  function lock(on) {
+    busy = on;
+    document.querySelectorAll("button[data-kind], #ask, #say").forEach(b => b.disabled = on);
+  }
+
+  async function send(kind) {
+    if (busy || gone) return;
+    const name = $("name").value.trim();
+    const text = $("text").value.trim();
+    localStorage.setItem("bmo_name", name);
+    lock(true);
+    toast(T[lang].sending);
+    try {
+      const r = await fetch("/api/remote/send", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ k: key, name, text: (kind === "ask" || kind === "say") ? text : "", kind, lang }),
+      });
+      const j = await r.json().catch(() => ({}));
+      if (r.status === 403) return goneLink();
+      toast(j.message || (j.ok ? "✓" : "?"), !j.ok);
+      if (j.ok && (kind === "ask" || kind === "say")) { $("text").value = ""; count(); }
+      poll();
+    } catch (e) {
+      toast(T[lang].offline, true);
+    } finally {
+      setTimeout(() => lock(false), 1500);
+    }
+  }
+
+  function goneLink() {
+    gone = true;
+    $("app").innerHTML = "";
+    const d = document.createElement("div");
+    d.className = "gone";
+    d.textContent = T[lang].gone;
+    $("app").appendChild(d);
+  }
+
+  function render(items) {
+    const t = T[lang], feed = $("feed");
+    const sig = JSON.stringify(items) + lang;
+    if (sig === lastFeed) return;
+    lastFeed = sig;
+    feed.innerHTML = "";
+    if (!items.length) {
+      const e = document.createElement("div");
+      e.className = "empty"; e.textContent = t.empty;
+      feed.appendChild(e);
+      return;
+    }
+    for (const it of items.slice().reverse()) {
+      const m = document.createElement("div"); m.className = "msg";
+      const top = document.createElement("div"); top.className = "top";
+      const who = document.createElement("span");
+      const verb = EMO.includes(it.kind) ? t.k.emo : t.k[it.kind];
+      who.textContent = (it.name || t.someone) + " " + verb;
+      const when = document.createElement("span");
+      when.textContent = new Date(it.t * 1000).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+      top.append(who, when);
+      m.appendChild(top);
+      if (it.text) {
+        const q = document.createElement("div"); q.className = "q"; q.dir = "auto"; q.textContent = it.text;
+        m.appendChild(q);
+      }
+      const a = document.createElement("div");
+      a.dir = "auto";
+      if (it.status === "done" && it.reply) { a.className = "a"; a.textContent = it.reply; }
+      else if (it.status !== "done") { a.className = "a wait"; a.textContent = it.status === "speaking" ? t.speaking : t.waiting; }
+      if (a.textContent) m.appendChild(a);
+      feed.appendChild(m);
+    }
+  }
+
+  function showState(s) {
+    $("state").textContent = T[lang].s[s] || "";
+    $("face").className = "screen " + (s || "");
+  }
+
+  async function poll() {
+    if (gone) return;
+    try {
+      const r = await fetch("/api/remote/feed?k=" + encodeURIComponent(key), { cache: "no-store" });
+      if (r.status === 403) return goneLink();
+      const j = await r.json();
+      render(j.items || []);
+      showState(j.state);
+    } catch (e) {
+      $("state").textContent = T[lang].offline;
+    }
+  }
+
+  function count() { $("count").textContent = $("text").value.length + " / 200"; }
+
+  $("name").value = localStorage.getItem("bmo_name") || "";
+  $("text").addEventListener("input", count);
+  $("text").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send("ask"); } });
+  $("ask").onclick = () => send("ask");
+  $("say").onclick = () => send("say");
+  document.querySelectorAll("button[data-kind]").forEach(b => b.onclick = () => send(b.dataset.kind));
+  $("lang").onclick = () => { lang = lang === "ar" ? "en" : "ar"; localStorage.setItem("bmo_lang", lang); applyLang(); };
+  applyLang();
+  setInterval(poll, 2000);
+})();
+</script>
+</body>
+</html>

@@ -23,6 +23,10 @@ Usage:
 import os, threading, time, random, requests, io, tempfile
 
 from bmo.paths import PROJECT_ROOT
+from bmo.log import get_log
+
+log = get_log("MEDIA")
+
 
 # ─── Optional deps ────────────────────────────────────────────────────────────
 try:
@@ -30,7 +34,7 @@ try:
     HAS_PIL = True
 except ImportError:
     HAS_PIL = False
-    print("[MEDIA] Pillow not installed — image display limited.", flush=True)
+    log.warning("Pillow not installed — image display limited.")
 
 try:
     import tkinter as tk
@@ -105,7 +109,7 @@ def fetch_meme(topic: str = "") -> dict:
                 "nsfw":      data.get("nsfw", False),
             }
     except Exception as e:
-        print(f"[MEDIA] Meme fetch error: {e}", flush=True)
+        log.warning(f"Meme fetch error: {e}")
     return {}
 
 
@@ -119,10 +123,10 @@ def download_image(url: str, save_path: str) -> bool:
                 for chunk in r.iter_content(8192):
                     f.write(chunk)
             return True
-        print(f"[MEDIA] Download failed: HTTP {r.status_code}", flush=True)
+        log.warning(f"Download failed: HTTP {r.status_code}")
         return False
     except Exception as e:
-        print(f"[MEDIA] Download error: {e}", flush=True)
+        log.warning(f"Download error: {e}")
         return False
 
 
@@ -277,7 +281,7 @@ class MediaDisplay:
                     self._tk_img = tk_img
                     self._active = True
             except Exception as e:
-                print(f"[MEDIA] Frame error: {e}", flush=True)
+                log.warning(f"Frame error: {e}")
             finally:
                 with self._lock:
                     self._frame_pending = False
@@ -286,7 +290,7 @@ class MediaDisplay:
             self._canvas.after(0, _render)
             return True
         except Exception as e:
-            print(f"[MEDIA] Schedule error: {e}", flush=True)
+            log.warning(f"Schedule error: {e}")
             with self._lock:
                 self._frame_pending = False
             return False
@@ -296,7 +300,7 @@ class MediaDisplay:
     def _display_image(self, path: str):
         """Render an image on the canvas. Must schedule on Tk main thread."""
         if not self._canvas or not HAS_TK:
-            print(f"[MEDIA] Would display: {path}", flush=True)
+            log.info(f"Would display: {path}")
             return
 
         def _render():
@@ -321,13 +325,13 @@ class MediaDisplay:
                     self._active = True
 
             except Exception as e:
-                print(f"[MEDIA] Render error: {e}", flush=True)
+                log.warning(f"Render error: {e}")
 
         # Schedule on Tk main thread
         try:
             self._canvas.after(0, _render)
         except Exception as e:
-            print(f"[MEDIA] Schedule error: {e}", flush=True)
+            log.warning(f"Schedule error: {e}")
 
 
 # ─── Meme text overlay (draw caption on image) ───────────────────────────────
@@ -369,5 +373,5 @@ def add_meme_text(image_path: str, top_text: str = "", bottom_text: str = "",
         img.convert("RGB").save(out_path, "JPEG", quality=90)
         return out_path
     except Exception as e:
-        print(f"[MEDIA] Text overlay error: {e}", flush=True)
+        log.warning(f"Text overlay error: {e}")
         return image_path

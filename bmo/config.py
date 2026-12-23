@@ -17,10 +17,14 @@ import json
 import os
 
 from bmo.paths import CONFIG_PATH
+from bmo.storage import save_json
+from bmo.log import get_log
+
+log = get_log("CFG")
 
 _DEFAULTS = {
-    "assistant_name":     "ARIA",
-    "wake_word_model":    "alexa",
+    "assistant_name":     "BMO",
+    "wake_word_model":    "hey bmo",
     "voice_model":        "en_GB-alan-medium",
     "ollama_model":       "llama3.2:3b",
     "whisper_model":      "tiny.en",
@@ -73,6 +77,17 @@ _DEFAULTS = {
     "vision_model":              "qwen/qwen3.8-27b",
     "llm_fallbacks":             [],     # brains to try after the main Groq model (see README)
     "provider_keys":             {},     # API keys per provider: gemini, mistral, openrouter, …
+    "backup_enabled":            True,   # a daily copy of data/ and config.json
+    "backup_dir":                "~/bmo-backups",   # a USB stick is safer: it survives a dead SD card
+    "backup_keep":               14,
+    "phone_remote":              True,   # QR code on the screen; phones send BMO questions
+    "gestures_enabled":          True,   # hand signs through the camera (wave, palm, thumbs…)
+    "gesture_min_score":         0.55,   # how sure the gesture model must be
+    "gesture_min_hand":          0.08,   # smallest hand, as a share of the picture's height
+    "conversation_mode":         False,  # start in conversation mode (answer without the wake word)
+    "conversation_timeout_minutes": 10,  # back to the wake word after this long unused (0 = never)
+    "conversation_max_seconds":  15,     # longest stretch of speech it records in one go
+    "web_port":                  8080,   # the web app and phone remote
     "mcp_servers":               {},     # MCP servers whose tools BMO can use (see README)
     "mcp_max_result_chars":      3000,   # longest tool output passed to the brain
     "brain_tools":               True,   # the brain picks skills itself; False = old phrase table only
@@ -97,6 +112,8 @@ _DEFAULTS = {
     "life_idle_minutes":         45,
     "life_min_gap_minutes":      20,
     "life_talk_to_self":         True,
+    "log_level":                 "info",   # debug, info, warning or error
+    "log_to_file":               True,     # data/logs/bmo.log, without what people say
 }
 
 
@@ -107,5 +124,27 @@ def load_config() -> dict:
             with open(CONFIG_PATH) as f:
                 cfg.update(json.load(f))
         except Exception as e:
-            print(f"[CFG] Warning: {e}", flush=True)
+            log.error(f"config.json has a mistake, so BMO is running WITHOUT your settings and keys.\n"
+                      f"  {e}\n"
+                      f"  Your file is untouched: fix that line (often a missing comma) and restart.")
     return cfg
+
+
+def update_config(**changes) -> bool:
+    """Change a few settings in config.json and keep all the others. A file that
+    can't be read is left exactly as it is: writing it back would lose every key."""
+    cfg = {}
+    if os.path.exists(CONFIG_PATH):
+        try:
+            with open(CONFIG_PATH) as f:
+                cfg = json.load(f)
+        except Exception as e:
+            log.warning(f"Not saving {', '.join(changes)}: config.json has a mistake ({e}).")
+            return False
+    cfg.update(changes)
+    try:
+        save_json(CONFIG_PATH, cfg, indent=4)
+        return True
+    except Exception as e:
+        log.warning(f"Couldn't save {', '.join(changes)}: {e}")
+        return False

@@ -9,6 +9,7 @@ import datetime
 import threading
 
 from bmo.paths import MEMORY_FILE
+from bmo.alarm_phrases import pick_time
 from bmo.arabic_speech import spoken_time, spoken_date
 from bmo.self_coder import SelfCoder
 from bmo.skills.spotify import SpotifySkill
@@ -22,20 +23,23 @@ from bmo.skills.misc import (
     get_joke, get_fact, get_bored_activity, calculate, get_system_status,
 )
 from bmo.skills.registry import INTENT_REGISTRY
+from bmo.log import get_log
+
+skills_log = get_log("SKILLS")
 
 try:
     from bmo.tv import TVSkill
     HAS_TV = True
 except ImportError:
     HAS_TV = False
-    print("[SKILLS] bmo_tv not found.", flush=True)
+    skills_log.warning("bmo_tv not found.")
 
 try:
     from bmo.media import MediaDisplay
     HAS_MEDIA = True
 except ImportError:
     HAS_MEDIA = False
-    print("[SKILLS] bmo_media not found.", flush=True)
+    skills_log.warning("bmo_media not found.")
 
 try:
     from bmo.games import GamesLauncher
@@ -56,6 +60,11 @@ class SkillsRouter:
         self.instagram = None  # set via set_instagram()
         self.alarms    = None  # set via set_alarms()
         self.mcp       = None  # MCPHub, set by the agent when MCP servers are configured
+        self.remote    = None  # PhoneRemote, set by the agent
+        self.reels     = None  # ReelMaker, set by the agent
+        self.convo     = None  # ConversationMode, set by the agent
+        self.six_seven = None  # the agent's 6-7 meme: (action dict) -> line to say
+        self.wipe_memory = None  # the agent's "forget everything about me": (action dict) -> line to say
 
         # ── TV Control ───────────────────────────────────────────────────
         self.tv = TVSkill(cfg) if HAS_TV else None
@@ -103,10 +112,10 @@ class SkillsRouter:
         """Attach the AlarmManager, so the brain can set alarms and reminders."""
         self.alarms = alarms
 
-    def _alarms(self, fn, *args):
+    def _alarms(self, fn, *args, **kw):
         if not self.alarms:
             return "Alarms are not available."
-        return getattr(self.alarms, fn)(*args)
+        return getattr(self.alarms, fn)(*args, **kw)
 
     def match_intent(self, text):
         """Fast regex-based intent matching to bypass LLM for core commands."""
@@ -144,19 +153,21 @@ class SkillsRouter:
             return self.ai_sum(raw, query)
         return raw[:400]
 
-    def _route_set_timer(self, action_data):
-        secs  = int(action_data.get("seconds", 60))
-        label = action_data.get("label", "timer")
-        threading.Timer(secs, lambda: self.timer_cb(
-            f"Timer alert. Your {label} timer has finished."
-        )).start()
-        m, s  = divmod(secs, 60)
-        h, m  = divmod(m, 60)
-        parts = []
-        if h: parts.append(f"{h} hour{'s' if h != 1 else ''}")
-        if m: parts.append(f"{m} minute{'s' if m != 1 else ''}")
-        if s: parts.append(f"{s} second{'s' if s != 1 else ''}")
-        return f"Timer set for {' '.join(parts)}. I will notify you."
+    def _route_alarm_set(self, ad):
+        if not self.alarms:
+            return self._alarms("set_alarm")
+        at = None
+        if ad.get("in_seconds"):                       # "wake me up in an hour"
+            at = datetime.datetime.now() + datetime.timedelta(seconds=int(ad["in_seconds"]))
+        clock = ad.get("time") or (pick_time(ad["times"], ad.get("day")) if ad.get("times") else "")
+        return self.alarms.set_alarm(clock, ad.get("label", "alarm"), repeat=ad.get("repeat", "once"),
+                                     day=ad.get("day"), at=at, lang=ad.get("lang"))
+
+    def _route_reminder_add(self, ad):
+        if self.alarms and ad.get("times"):            # "remind me at five"
+            at = self.alarms.moment(pick_time(ad["times"], ad.get("day")), ad.get("day"))
+            return self.alarms.add_reminder(ad.get("text", ""), at=at, lang=ad.get("lang"))
+        return self._alarms("add_reminder", ad.get("text", ""), int(ad.get("minutes", 10)), lang=ad.get("lang"))
 
     def _route_brain_status(self, action_data):
         if hasattr(self, "_brain") and self._brain:
@@ -200,12 +211,25 @@ class SkillsRouter:
                     url = "https://api.qrserver.com/v1/create-qr-code/?size=400x400&data=https://instagram.com/hey.bmo.ai&format=png"
                     urllib.request.urlretrieve(url, qr_path)
                 except Exception as e:
-                    print(f"[MEDIA] QR download failed: {e}", flush=True)
+                    get_log("MEDIA").warning(f"QR download failed: {e}")
             if os.path.exists(qr_path):
                 self.media.show_image(qr_path)
                 return "Here is the QR code for my Instagram account! Scan it with your phone to follow me."
             return "I could not load the QR code image right now."
         return "Media display is not available."
+
+    def _route_show_remote_qr(self, action_data):
+        if not self.remote:
+            return "The phone remote is turned off."
+        try:
+            path = self.remote.qr_image()
+        except Exception as e:
+            get_log("REMOTE").warning(f"QR failed: {e}")
+            return "I could not make the remote's QR code right now."
+        if self.media:
+            self.media.show_image(path)
+            return "Scan the QR code on my screen to send me messages from your phone!"
+        return f"Open {self.remote.url()} on your phone to send me messages."
 
     def _route_show_meme(self, action_data):
         if self.media:
@@ -263,14 +287,21 @@ class SkillsRouter:
             "get_news": lambda ad: get_news(self.news_n),
 
             # ── Timers ───────────────────────────────────────────────────
-            "set_timer": self._route_set_timer,
+            "set_timer":     lambda ad: self._alarms("set_timer", int(ad.get("seconds", 60)), ad.get("label", "timer"),
+                                                     lang=ad.get("lang")),
+            "timer_list":    lambda ad: self._alarms("list_timers", lang=ad.get("lang")),
+            "timer_cancel":  lambda ad: self._alarms("cancel_timer", ad.get("label", ""), lang=ad.get("lang")),
 
             # ── Alarms / Reminders ───────────────────────────────────────
-            "alarm_set":     lambda ad: self._alarms("set_alarm", ad.get("time", ""), ad.get("label", "alarm")),
-            "alarm_list":    lambda ad: self._alarms("list_alarms"),
-            "alarm_cancel":  lambda ad: self._alarms("cancel_alarm", ad.get("label", "alarm")),
-            "reminder_add":  lambda ad: self._alarms("add_reminder", ad.get("text", ""), int(ad.get("minutes", 10))),
-            "reminder_list": lambda ad: self._alarms("list_reminders"),
+            "alarm_set":     self._route_alarm_set,
+            "alarm_list":    lambda ad: self._alarms("list_alarms", lang=ad.get("lang")),
+            "alarm_cancel":  lambda ad: self._alarms("cancel_alarm", ad.get("label", ""), ad.get("times") or (),
+                                                     lang=ad.get("lang")),
+            "alarm_snooze":  lambda ad: self._alarms("snooze", ad.get("minutes"), lang=ad.get("lang")),
+            "alarm_stop":    lambda ad: self._alarms("stop_ringing", lang=ad.get("lang")),
+            "reminder_add":  self._route_reminder_add,
+            "reminder_list": lambda ad: self._alarms("list_reminders", lang=ad.get("lang")),
+            "reminder_cancel": lambda ad: self._alarms("cancel_reminder", ad.get("label", ""), lang=ad.get("lang")),
 
             # ── Volume ───────────────────────────────────────────────────
             "set_volume": lambda ad: set_system_volume(ad.get("level", 75)),
@@ -346,6 +377,16 @@ class SkillsRouter:
 
             # ── Instagram QR Code ─────────────────────────────────────────
             "show_instagram_qr": self._route_show_instagram_qr,
+            "show_remote_qr":    self._route_show_remote_qr,
+
+            "wipe_memory": lambda ad: self.wipe_memory(ad) if self.wipe_memory else "I can't do that right now.",
+
+            # ── Conversation mode: no wake word needed ────────────────────
+            "six_seven":        lambda ad: self.six_seven(ad) if self.six_seven else "Six... seven!",
+            "conversation_on":  lambda ad: (self.convo.turn_on() if self.convo
+                                            else "I can't do conversation mode right now."),
+            "conversation_off": lambda ad: (self.convo.turn_off() if self.convo
+                                            else "Conversation mode is already off."),
 
             # ── Memes & Media ─────────────────────────────────────────────
             "show_meme":    self._route_show_meme,
@@ -365,13 +406,28 @@ class SkillsRouter:
             "stop_ambient":  lambda ad: (self.ambient.stop() if self.ambient else "Ambient mode is not active."),
 
             # ── Instagram ─────────────────────────────────────────────────
+            "make_reel":      lambda ad: (self.reels.start(arabic=ad.get("lang") == "ar", dialect=ad.get("dialect"),
+                                                            who=ad.get("who")) if self.reels
+                                           else "I can't make reels right now."),
+            "post_reel":      lambda ad: (self.instagram.post_reel(ad.get("video", ""), ad.get("caption", ""),
+                                                                on_done=self.reels.report if self.reels else None)
+                                           if self.instagram else "Instagram isn't set up, so I kept the reel."),
+            "offer_selfie_post": lambda ad: (self.reels.offer_selfie(ad.get("number"), arabic=ad.get("lang") == "ar",
+                                                                    dialect=ad.get("dialect"), who=ad.get("who"))
+                                              if self.reels else "I can't post selfies right now."),
+            "post_photo_file": lambda ad: (self.instagram.post_photo_file(ad.get("path", ""), ad.get("caption", ""),
+                                                                      on_done=self.reels.report if self.reels else None)
+                                            if self.instagram else "Instagram isn't set up, so I can't post it."),
+            "offer_last_reel": lambda ad: (self.reels.offer_last(arabic=ad.get("lang") == "ar",
+                                                                dialect=ad.get("dialect"), who=ad.get("who"))
+                                            if self.reels else "I can't make reels right now."),
             "ig_post":        lambda ad: (self.instagram.manual_post(ad.get("theme", "")) if self.instagram
                                            else "Instagram scheduler is not running."),
             "ig_story":       lambda ad: (self.instagram.manual_story(ad.get("theme", "")) if self.instagram
                                            else "Instagram scheduler is not running."),
             "ig_reply_check": lambda ad: (self.instagram.manual_reply_check() if self.instagram
                                            else "Instagram scheduler is not running."),
-            "ig_followers":   lambda ad: (f"The Instagram account has {self.instagram.get_followers()} followers."
+            "ig_followers":   lambda ad: (self.instagram.followers_answer()
                                            if self.instagram else "Instagram scheduler is not running."),
         }
 

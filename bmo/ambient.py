@@ -10,6 +10,10 @@ import random
 import time
 import requests
 
+from bmo.log import get_log
+
+log = get_log("AMBIENT")
+
 # A more robust list of Lo-Fi streams (Removed dead ones)
 LOFI_STREAMS = [
     "https://lofi.stream.laut.fm/lofi",
@@ -39,7 +43,7 @@ class AmbientMode:
         tried_urls = []
 
         for stream_url in streams:
-            print(f"[AMBIENT] Trying stream: {stream_url}", flush=True)
+            log.info(f"Trying stream: {stream_url}")
             tried_urls.append(stream_url)
             
             # Quick check if URL is reachable
@@ -47,10 +51,10 @@ class AmbientMode:
                 # Use a small timeout for the head request
                 r = requests.head(stream_url, timeout=3, allow_redirects=True)
                 if r.status_code >= 400:
-                    print(f"[AMBIENT] Stream returned {r.status_code}, skipping.", flush=True)
+                    log.warning(f"Stream returned {r.status_code}, skipping.")
                     continue
             except Exception as e:
-                print(f"[AMBIENT] Could not reach stream {stream_url}: {e}", flush=True)
+                log.warning(f"Could not reach stream {stream_url}: {e}")
                 continue
 
             try:
@@ -64,12 +68,12 @@ class AmbientMode:
                 time.sleep(1.0)
                 if self._music_proc.poll() is None:
                     success = True
-                    print(f"[AMBIENT] Successfully started {stream_url}", flush=True)
+                    log.info(f"Successfully started {stream_url}")
                     break
                 else:
-                    print(f"[AMBIENT] mpv failed to play {stream_url} (process died)", flush=True)
+                    log.warning(f"mpv failed to play {stream_url} (process died)")
             except Exception as e:
-                print(f"[AMBIENT] Error starting mpv: {e}", flush=True)
+                log.warning(f"Error starting mpv: {e}")
                 # Fallback to cvlc
                 try:
                     self._music_proc = subprocess.Popen(
@@ -80,7 +84,7 @@ class AmbientMode:
                     time.sleep(1.0)
                     if self._music_proc.poll() is None:
                         success = True
-                        print(f"[AMBIENT] Successfully started {stream_url} with cvlc", flush=True)
+                        log.info(f"Successfully started {stream_url} with cvlc")
                         break
                 except Exception:
                     continue
@@ -106,7 +110,7 @@ class AmbientMode:
             self._active = False
 
         if self._music_proc:
-            print("[AMBIENT] Stopping music process...", flush=True)
+            log.info("Stopping music process...")
             try:
                 self._music_proc.terminate()
                 self._music_proc.wait(timeout=2)

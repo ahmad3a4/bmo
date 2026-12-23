@@ -15,6 +15,10 @@ import threading
 import shutil
 import time
 
+from bmo.log import get_log
+
+log = get_log("GAMES")
+
 # RetroArch binary — override via config.json "retroarch_bin"
 _DEFAULT_BIN = "retroarch"
 
@@ -39,8 +43,8 @@ class GamesLauncher:
         self._proc      = None
 
         if not shutil.which(self.bin):
-            print(f"[GAMES] ⚠ RetroArch not found at '{self.bin}'. "
-                  f"Install with: sudo apt install retroarch", flush=True)
+            log.warning(f"RetroArch not found at '{self.bin}'. "
+                        f"Install with: sudo apt install retroarch")
 
     @property
     def available(self) -> bool:
@@ -70,7 +74,7 @@ class GamesLauncher:
 
             # ── Step 3: Launch RetroArch fullscreen ──────────────────────────
             cmd = [self.bin, "--fullscreen"] + list(self.extra_args)
-            print(f"[GAMES] Launching: {' '.join(cmd)}", flush=True)
+            log.info(f"Launching: {' '.join(cmd)}")
 
             self._proc = subprocess.Popen(
                 cmd,
@@ -84,14 +88,14 @@ class GamesLauncher:
 
             # ── Step 5: Wait for RetroArch to exit ───────────────────────────
             self._proc.wait()
-            print("[GAMES] RetroArch exited — restoring BMO.", flush=True)
+            log.info("RetroArch exited — restoring BMO.")
 
             # ── Step 6: Restore BMO immediately (no desktop gap) ─────────────
             self._restore()
             return "Welcome back! Game session ended."
 
         except Exception as e:
-            print(f"[GAMES] ✗ Launch error: {e}", flush=True)
+            log.error(f"Launch error: {e}")
             self._restore()
             return f"Could not launch games: {e}"
         finally:
@@ -177,7 +181,7 @@ class GamesLauncher:
                     if self.bmo_faces:
                         self.bmo_faces.draw_idle()
                 except Exception as e:
-                    print(f"[GAMES] Restore error: {e}", flush=True)
+                    log.warning(f"Restore error: {e}")
             if threading.current_thread() is threading.main_thread():
                 _do()
             else:

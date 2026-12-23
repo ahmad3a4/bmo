@@ -24,8 +24,15 @@ Config keys (all optional):
     "http_device_base_url":   "http://192.168.x.x"
 """
 
-import os, json, time, subprocess, socket, struct, threading, re, shlex
+import time, subprocess, socket, struct, threading, re, shlex
 import requests
+
+from bmo.log import PRIVATE, get_log
+
+cec_log = get_log("CEC")
+roku_log = get_log("ROKU")
+adb_log = get_log("ADB")
+
 
 # ─── Optional deps ────────────────────────────────────────────────────────────
 try:
@@ -77,9 +84,9 @@ class CECController:
             ["which", "cec-client"], capture_output=True
         ).returncode == 0)
         if self.available:
-            print("[CEC] cec-client found — HDMI-CEC available.", flush=True)
+            cec_log.info("cec-client found — HDMI-CEC available.")
         else:
-            print("[CEC] cec-client not found. Install: sudo apt install cec-utils", flush=True)
+            cec_log.info("cec-client not found. Install: sudo apt install cec-utils")
 
     def _send(self, cmd: str) -> bool:
         """Send a raw CEC command."""
@@ -90,7 +97,7 @@ class CECController:
             )
             return proc.returncode == 0
         except Exception as e:
-            print(f"[CEC] Error: {e}", flush=True)
+            cec_log.warning(f"Error: {e}")
             return False
 
     def tv_on(self) -> str:
@@ -151,7 +158,7 @@ class RokuController:
     def __init__(self, ip: str):
         self.base = f"http://{ip}:8060" if ip else None
         if self.base:
-            print(f"[ROKU] Controller ready at {self.base}", flush=True)
+            roku_log.info(f"Controller ready at {self.base}")
 
     def _post(self, path: str) -> bool:
         if not self.base:
@@ -160,7 +167,7 @@ class RokuController:
             r = requests.post(f"{self.base}/{path}", timeout=4)
             return r.status_code == 200
         except Exception as e:
-            print(f"[ROKU] Error: {e}", flush=True)
+            roku_log.warning(f"Error: {e}")
             return False
 
     def press(self, key: str) -> str:
@@ -221,7 +228,7 @@ class SamsungSmartThingsController:
         self.device_id = device_id
         self.enabled   = bool(token and device_id)
         if self.enabled:
-            print("[SMARTTHINGS] Samsung SmartThings ready.", flush=True)
+            get_log("SMARTTHINGS").info("Samsung SmartThings ready.")
 
     def _headers(self):
         return {"Authorization": f"Bearer {self.token}",
@@ -308,7 +315,7 @@ class GenericHTTPDevice:
             "status":  "/status",
         }
         if self.base:
-            print(f"[HTTP DEVICE] Generic device at {self.base}", flush=True)
+            get_log("HTTP DEVICE").info(f"Generic device at {self.base}")
 
     def call(self, action: str) -> str:
         if not self.base:
@@ -389,22 +396,22 @@ class ADBController:
         self._lock     = threading.Lock()
 
         if not ip:
-            print("[ADB] No TV IP configured. Add 'adb_tv_ip' to config.json.", flush=True)
+            adb_log.info("No TV IP configured. Add 'adb_tv_ip' to config.json.")
             return
 
         try:
             r = subprocess.run(["adb", "version"], capture_output=True, text=True, timeout=5)
             if r.returncode == 0:
                 self.available = True
-                print(f"[ADB] adb found. Target: {self.target}", flush=True)
+                adb_log.info(f"adb found. Target: {self.target}")
             else:
-                print("[ADB] 'adb' command failed. Install: sudo apt install adb", flush=True)
+                adb_log.warning("'adb' command failed. Install: sudo apt install adb")
                 return
         except FileNotFoundError:
-            print("[ADB] 'adb' not found. Install: sudo apt install adb", flush=True)
+            adb_log.warning("'adb' not found. Install: sudo apt install adb")
             return
         except Exception as e:
-            print(f"[ADB] Init error: {e}", flush=True)
+            adb_log.warning(f"Init error: {e}")
             return
 
         # Connect in background — never block BMO startup
@@ -452,18 +459,10 @@ class ADBController:
                     pass
             except OSError:
                 continue
-            print(f"[ADB] TV moved from {self.ip} to {ip}; saving it in config.json.", flush=True)
+            adb_log.info(f"TV moved from {self.ip} to {ip}; saving it in config.json.")
             self.ip, self.target = ip, f"{ip}:{self.port}"
-            try:
-                from bmo.paths import CONFIG_PATH
-                with open(CONFIG_PATH) as f:
-                    cfg = json.load(f)
-                cfg["adb_tv_ip"] = ip
-                with open(CONFIG_PATH + ".tmp", "w") as f:
-                    json.dump(cfg, f, indent=2, ensure_ascii=False)
-                os.replace(CONFIG_PATH + ".tmp", CONFIG_PATH)
-            except Exception as e:
-                print(f"[ADB] Couldn't save the new TV address: {e}", flush=True)
+            from bmo.config import update_config
+            update_config(adb_tv_ip=ip)
             return True
         return False
 
@@ -472,12 +471,12 @@ class ADBController:
         if not self.available:
             return False
         if not self._is_reachable() and not self._rediscover():
-            print(f"[ADB] TV not answering at {self.target} (off, or on another network).", flush=True)
+            adb_log.info(f"TV not answering at {self.target} (off, or on another network).")
             self.connected = False
             return False
         with self._lock:
             try:
-                print(f"[ADB] Connecting to {self.target}...", flush=True)
+                adb_log.info(f"Connecting to {self.target}...")
                 r = subprocess.run(
                     ["adb", "connect", self.target],
                     capture_output=True, text=True, timeout=10
@@ -490,29 +489,29 @@ class ADBController:
                                            capture_output=True, text=True, timeout=5)
                     if "unauthorized" in (state.stdout + state.stderr).lower():
                         if not getattr(self, "needs_allow", False):
-                            print("[ADB] The TV is asking to allow this Pi: press Allow on the TV "
-                                  "(tick 'Always allow').", flush=True)
+                            adb_log.warning("The TV is asking to allow this Pi: press Allow on the TV "
+                                            "(tick 'Always allow').")
                         self.needs_allow = True
                         self.connected = False
                         return False
                     self.needs_allow = False
                     if not self.connected:
-                        print(f"[ADB] ✓ Connected to {self.target}", flush=True)
+                        adb_log.info(f"✓ Connected to {self.target}")
                     self.connected = True
                     return True
-                print(f"[ADB] Connect response: {out}", flush=True)
+                adb_log.info(f"Connect response: {out}")
                 if "authenticate" in out.lower() or "unauthorized" in out.lower():
                     self.needs_allow = True
-                    print("[ADB] The TV is asking to allow this Pi: press Allow on the TV "
-                          "(tick 'Always allow').", flush=True)
+                    adb_log.warning("The TV is asking to allow this Pi: press Allow on the TV "
+                                    "(tick 'Always allow').")
                 self.connected = False
                 return False
             except subprocess.TimeoutExpired:
-                print(f"[ADB] Connect timed out for {self.target}. TV may be off.", flush=True)
+                adb_log.warning(f"Connect timed out for {self.target}. TV may be off.")
                 self.connected = False
                 return False
             except Exception as e:
-                print(f"[ADB] Connect error: {e}", flush=True)
+                adb_log.warning(f"Connect error: {e}")
                 self.connected = False
                 return False
 
@@ -541,7 +540,7 @@ class ADBController:
             return None
         except Exception as e:
             self.connected = False
-            print(f"[ADB] Shell error: {e}", flush=True)
+            adb_log.warning(f"Shell error: {e}")
             return None
 
     def _keyevent(self, code) -> bool:
@@ -580,7 +579,7 @@ class ADBController:
             )
             out = r.stdout.strip() or r.stderr.strip()
             if "successfully" in out.lower() or "paired" in out.lower():
-                print(f"[ADB] ✓ Paired with TV.", flush=True)
+                adb_log.info(f"✓ Paired with TV.")
                 self._connect()
                 return "TV paired successfully! ADB is now connected."
             return f"Pairing response: {out}"
@@ -598,6 +597,10 @@ class ADBController:
     def turn_off(self) -> str:
         err = self._not_available("off")
         if err: return err
+        # The power key is a switch: pressed on a sleeping TV, it turns it on.
+        state = self._shell("dumpsys power | grep 'Display Power'") or ""
+        if "OFF" in state.upper():
+            return "TV is already off."
         self._keyevent("power")
         return "TV turned off."
 
@@ -634,7 +637,7 @@ class ADBController:
         m = re.search(r"range 0..(\d+)", info)
         if m:
             max_vol = int(m.group(1))
-            print(f"[ADB] Detected max volume: {max_vol}", flush=True)
+            adb_log.info(f"Detected max volume: {max_vol}")
 
         steps = round(level * max_vol / 100)
         
@@ -677,7 +680,7 @@ class ADBController:
         
         if not pkg:
             # Try to find in the installed packages dynamically
-            print(f"[ADB] Searching for app: {key}", flush=True)
+            adb_log.info(f"Searching for app: {key}")
             pkgs_raw = self._shell("pm list packages") or ""
             pkgs = [p.replace("package:", "").strip() for p in pkgs_raw.splitlines()]
             
@@ -687,7 +690,7 @@ class ADBController:
                 # Prioritize shorter package names or common patterns
                 matches.sort(key=len)
                 pkg = matches[0]
-                print(f"[ADB] Found dynamic match: {pkg}", flush=True)
+                adb_log.info(f"Found dynamic match: {pkg}")
         
         if not pkg:
             # Final fallback: fuzzy match on the hardcoded list
@@ -712,7 +715,7 @@ class ADBController:
         # 1. Try to open YouTube search directly if it's a common search request
         # intent: android.intent.action.SEARCH
         # YouTube TV search intent: "vnd.youtube.tv://search"
-        print(f"[ADB] Searching for '{query}' on TV...", flush=True)
+        adb_log.info(f"Searching for '{query}' on TV...", extra=PRIVATE)
         
         # Generic approach: Open search bar (Keycode 84) or YouTube Search
         # Best way for TV: Launch YouTube and send search query
@@ -804,7 +807,7 @@ class TVSkill:
             port=int(cfg.get("adb_tv_port", 5555)),
         )
 
-        print(f"[TV] Primary mode: {self.mode}", flush=True)
+        get_log("TV").info(f"Primary mode: {self.mode}")
 
     # ─── Public commands ──────────────────────────────────────────────────
 

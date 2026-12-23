@@ -2,30 +2,24 @@ import json
 import secrets
 import threading
 import os
-from http.server import SimpleHTTPRequestHandler, HTTPServer
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import urllib.parse
 import re
 
-from bmo.paths import WEB_DIR, CONFIG_PATH as _CFG_PATH
+from bmo.config import load_config, update_config
+from bmo.paths import WEB_DIR
+from bmo.log import PRIVATE, get_log
+
+log = get_log("API")
 
 
 def _load_or_create_token():
-    """Load api_token from config.json, generating and persisting one if absent."""
-    try:
-        with open(_CFG_PATH) as f:
-            cfg = json.load(f)
-    except Exception:
-        cfg = {}
-    token = cfg.get("api_token")
+    """The api_token from config.json; a new one is made and saved if there is none."""
+    token = load_config().get("api_token")
     if not token:
         token = secrets.token_hex(16)
-        cfg["api_token"] = token
-        try:
-            with open(_CFG_PATH, "w") as f:
-                json.dump(cfg, f, indent=4)
-            print(f"[API] Generated new api_token and saved to config.json: {token}", flush=True)
-        except Exception as e:
-            print(f"[API] Could not persist api_token: {e}", flush=True)
+        if update_config(api_token=token):
+            log.info("Made a new api_token for the web page; it's in config.json.")
     return token
 
 
@@ -41,7 +35,49 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
     def _authorized(self):
         return secrets.compare_digest(self.headers.get("X-BMO-Token", ""), API_TOKEN)
 
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _remote(self):
+        return getattr(self.agent, "remote", None) if self.agent else None
+
+    def log_message(self, fmt, *args):
+        # Many (phones poll every 2 s), and with the phone remote's key in the address.
+        log.debug(fmt % args, extra=PRIVATE)
+
     def do_GET(self):
+        url = urllib.parse.urlparse(self.path)
+        q = urllib.parse.parse_qs(url.query)
+        key = (q.get("k") or [""])[0]
+
+        # The phone remote: the page, and what BMO has been sent and said.
+        if url.path in ("/remote", "/remote/"):
+            remote = self._remote()
+            if not remote or not remote.check(key):
+                self.send_error(403, "This link is old: scan the QR code on BMO's screen again")
+                return
+            self.path = "/remote.html"
+            return super().do_GET()
+        if url.path == "/api/remote/feed":
+            remote = self._remote()
+            if not remote or not remote.check(key):
+                return self._json(403, {"ok": False, "message": "old link"})
+            try:
+                since = int((q.get("since") or ["0"])[0])
+            except ValueError:
+                since = 0
+            return self._json(200, {"ok": True, "items": remote.items(since),
+                                    "state": str(getattr(self.agent, "state", ""))})
+        if url.path == "/remote.html":
+            self.send_error(404)   # only through /remote?k=…
+            return
+
         # API Endpoints
         if self.path.startswith("/api/status"):
             self.send_response(200)
@@ -67,6 +103,19 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
         return json.loads(post_data.decode('utf-8') or "{}")
 
     def do_POST(self):
+        if self.path == "/api/remote/send":
+            remote = self._remote()
+            try:
+                data = self._read_json_body() if int(self.headers.get("Content-Length", 0) or 0) <= 4096 else {}
+            except Exception:
+                return self._json(400, {"ok": False, "message": "Bad request"})
+            if not remote or not remote.check(data.get("k")):
+                return self._json(403, {"ok": False, "message": "This link is old: scan the QR code again."})
+            ok, msg = remote.submit(self.client_address[0], str(data.get("name") or ""),
+                                    str(data.get("text") or ""), str(data.get("kind") or ""),
+                                    lang="ar" if data.get("lang") == "ar" else "en")
+            return self._json(200 if ok else 400, {"ok": ok, "message": msg})
+
         if self.path in ("/api/command", "/api/speak") and not self._authorized():
             self.send_response(401)
             self.send_header('Content-Type', 'application/json')
@@ -121,6 +170,26 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
             self.agent._do_interrupt()
             return
 
+        # The instant phrases first (TV, music, the phone remote…), as when spoken.
+        # Tool calls to MCP servers are left to the voice path, which words their output.
+        from bmo.skills.tools import match_fast
+        quick = match_fast(text)
+        if quick and quick.get("action") != "mcp_call":
+            if re.search(r"[\u0600-\u06FF]", text):
+                from bmo.core.shared import CFG
+                quick = dict(quick, lang="ar", dialect=CFG.get("arabic_dialect", "saudi"))
+            self.agent._run_action(quick, text)
+            self.agent._set_state("idle", "")
+            self.agent.sfx.play("done")
+            return
+
+        # "list alarms", "cancel the gym alarm"…
+        answer = self.agent._check_alarm_shortcut(low)
+        if answer:
+            self.agent.enqueue(answer)
+            self.agent.sfx.play("done")
+            return
+
         # Try skills
         fast_action = self.agent.skills.match_intent(text)
         if fast_action:
@@ -140,7 +209,7 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
         try:
             self.agent.ai.learn(text)  # the web API needs the owner's token
             reply = self.agent.ai.ask(text + "\n(OOC: CRITICAL INSTRUCTION: Keep it short!)")
-            safe_reply = reply.replace("'", "").replace("<think>", "").replace("</think>", "")
+            safe_reply = reply.replace("<think>", "").replace("</think>", "")
 
             extracted_emotion = None
             for tag in ["[HAPPY]", "[SAD]", "[ANGRY]", "[EXCITED]", "[CONFUSED]", "[LAUGH]", "[IN_LOVE]"]:
@@ -156,7 +225,7 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
                 self.agent.enqueue(s)
             self.agent.sfx.play("done")
         except Exception as e:
-            print(f"[API] Error in LLM thread: {e}")
+            log.exception(f"Couldn't answer the web page: {e}")
 
 def run_server(agent, port=8080):
     BMOAPIHandler.agent = agent
@@ -166,11 +235,12 @@ def run_server(agent, port=8080):
         os.makedirs(WEB_DIR)
 
     server_address = ('', port)
-    httpd = HTTPServer(server_address, BMOAPIHandler)
-    print(f"[API] Starting BMO Web App on port {port}...")
+    ThreadingHTTPServer.daemon_threads = True
+    httpd = ThreadingHTTPServer(server_address, BMOAPIHandler)
+    log.info(f"Starting BMO Web App on port {port}...")
     httpd.serve_forever()
 
-def start_bmo_app(agent):
-    thread = threading.Thread(target=run_server, args=(agent,), daemon=True)
+def start_bmo_app(agent, port=8080):
+    thread = threading.Thread(target=run_server, args=(agent, port), daemon=True)
     thread.start()
     return thread

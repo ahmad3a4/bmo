@@ -18,6 +18,9 @@ import base64
 import requests
 
 from bmo.camera import has_camera, capture
+from bmo.log import get_log
+
+log = get_log("VISION")
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 CAPTURE_PATH = "/tmp/bmo_camera.jpg"
@@ -46,10 +49,10 @@ class VisionSkill:
         self.model   = cfg.get("vision_model", "qwen/qwen3.8-27b")
         self.has_camera_tool = has_camera()
         if self.has_camera_tool:
-            print("[VISION] Camera tool (rpicam-still) found.", flush=True)
+            log.info("Camera tool (rpicam-still) found.")
         else:
-            print("[VISION] rpicam-still not found — vision skill disabled. "
-                  "Install libcamera-apps / rpicam-apps.", flush=True)
+            log.warning("rpicam-still not found — vision skill disabled. "
+                        "Install libcamera-apps / rpicam-apps.")
 
     @staticmethod
     def _in_language(prompt, arabic, dialect):
@@ -113,15 +116,15 @@ class VisionSkill:
                     },
                     timeout=20)
                 if r.status_code == 429:
-                    print("[VISION] Rate limited.", flush=True)
+                    log.warning("Rate limited.")
                     return fallback
                 r.raise_for_status()
                 content = r.json()["choices"][0]["message"]["content"].strip()
                 if content:
                     return content
-                print(f"[VISION] Empty response on attempt {attempt + 1} "
-                      "(reasoning tokens likely ate the whole budget).", flush=True)
+                log.warning(f"Empty response on attempt {attempt + 1} "
+                            "(reasoning tokens likely ate the whole budget).")
             except Exception as e:
-                print(f"[VISION] API error: {e}", flush=True)
+                log.warning(f"API error: {e}")
                 return fallback
         return fallback
