@@ -14,6 +14,7 @@ gets bored when ignored, plays pretend when it's alone, and writes its own diary
 ![Python](https://img.shields.io/badge/Python-3.13-3776ab)
 ![Languages](https://img.shields.io/badge/speaks-English%20%2B%20Arabic-5bd68f)
 ![Status](https://img.shields.io/badge/status-alive-5bd68f)
+[![Tests](https://github.com/ahmad3a4/bmo/actions/workflows/tests.yml/badge.svg)](https://github.com/ahmad3a4/bmo/actions/workflows/tests.yml)
 
 </div>
 
@@ -119,6 +120,8 @@ At the start of a conversation, the mood is quietly passed to the brain, so it c
 
 **It's never annoying by design.** It stays silent during quiet hours, while music, games or lo-fi mode are playing, and while anything is on screen. It leaves at least 20 minutes between unprompted lines and never talks over you. "Quiet mode" or "leave me alone" silences it for 3 hours, and "you can talk again" undoes that. Camera glances for noticing people happen about every 90 seconds while BMO is awake. They run entirely on the Pi and nothing is sent anywhere.
 
+**In Arabic too.** With `"language": "arabic"`, BMO greets, follows up, plays pretend and writes its diary in your `arabic_dialect`, and understands "خليك هادي شوي", "ارجع احكي" and "كيف كان يومك؟". With `"auto"` it starts conversations in English and answers in your language.
+
 ### The camera eye
 
 - **"What do you see?"** BMO takes a photo and describes it in character, using Groq's vision model (`qwen/qwen3.8-27b`).
@@ -147,17 +150,19 @@ The model (8 MB) downloads to `data/models/` the first time. Turn gestures off w
 ### Recognising people
 
 - **Face ID.** "Remember my face as Ahmad" takes 5 photos. BMO then recognises that face (OpenCV face detection with an LBPH recogniser) to greet people by name and to know who's talking when it can't tell from the voice.
-- **Voice ID.** "Remember my voice as Ahmad" learns a voice (Resemblyzer). BMO then knows who's speaking on every turn, in parallel with speech-to-text, so it adds no delay.
-- **Owner lock.** Set `voice_id_owner` and the risky commands only work in your voice: PC control, powering off the Pi, Instagram posting and self-coding. BMO politely refuses anyone else. Only the voice counts here, because a face match can be fooled with a photo.
+- **Voice ID.** "Remember my voice as Ahmad" / "احفظ صوتي باسم أحمد" learns a voice (Resemblyzer). BMO then knows who's speaking on every turn, in parallel with speech-to-text, so it adds no delay.
+- **Owner lock.** Set `voice_id_owner` and the risky commands only work in your voice: PC control, powering off the Pi, Instagram posting, self-coding, your email, and reading or deleting your notes. BMO politely refuses anyone else. Only the voice counts here, because a face match can be fooled with a photo.
 - **Locked enrolment.** Once your voice is enrolled, only your voice can add or forget voices and faces, so a guest can't blend their voice into yours or register their face under your name.
 - **"Are you sure?"** Powering BMO off, shutting down or restarting the PC, Instagram posts and stories, writing new skills and deleting all notes each need a "yes" first (or "نعم" / "ايه"). Any other answer, or silence, cancels.
 
 ### Memory
 
 - **Facts about you.** BMO picks up things like "my name is…", "I'm 24 years old", "I live in…", "I like…", "I don't like…", "my job is…" and "my hobby is…", and keeps them in mind in every conversation. Once your voice is enrolled, it only learns these from you, so a guest saying "my name is Sara" doesn't rename you.
-- **Conversation recall.** "What did I say about my trip?" searches past conversations by meaning, using local embeddings through Ollama, not exact words.
-- **Mood journal.** At 21:30 BMO asks how your day was and logs your answer with a mood. "How have I been feeling?" reads it back.
-- "Forget everything" clears the current conversation. "Forget everything about me" wipes the facts and the recall memory.
+- **Conversation recall.** "What did I say about my trip?" searches past conversations by meaning, using local embeddings through Ollama. Without Ollama it looks for the words instead, and knows that "الامتحان", "امتحاني" and "بالامتحان" are the same one.
+- **Mood journal.** At 21:30 BMO asks how your day was and logs your answer with a mood. "How have I been feeling?" / "كيف كان مزاجي؟" reads it back.
+- All of these work in Arabic too: "شو بتعرف عني؟", "شو حكيتلك عن الامتحان؟", "اقرالي يومياتي", "انسى كل شي عني".
+- "Forget everything" clears the current conversation. "Forget everything about me" wipes the facts, the recall memory and your journal: only your voice can ask for it, and BMO asks "are you sure?" first. Your notes, your alarms and BMO's own diary stay.
+- **Only for you.** Once your voice is enrolled, "what do you remember about me", your journal, past chats, notes and BMO's diary are only read out to your voice. For anyone else, and for phones, the brain isn't told your facts or journal, and it doesn't see earlier turns about your email or notes. Ordinary chat from the last few minutes is shared, as it was said out loud in the room.
 
 ### Screen
 
@@ -177,7 +182,8 @@ The model (8 MB) downloads to `data/models/` the first time. Turn gestures off w
 
 BMO can run its own Instagram account:
 - A daily post (10:00) and story (18:00) with a generated BMO "card" image, a caption in BMO's voice and hashtags on a theme you choose.
-- It replies to new comments in character every 30 minutes.
+- It replies to new comments in character every 30 minutes (only with the `instagrapi` login; the browser login can't read comments yet).
+- One job at a time: a second post, reel or story waits for the first.
 - Follower stats on request and in the HUD, and the account's QR code on screen.
 
 **Reels.** Say "make a reel" or "اعمل ريل" and BMO films one:
@@ -201,7 +207,17 @@ Nothing is posted until you say yes, or give a thumbs up (see [Gestures](#gestur
 
 ### Helpers
 
-Weather anywhere, news headlines, web search with a spoken summary, timers, daily alarms ("wake me up at 7"), reminders ("remind me to call mom in 20 minutes", "ذكرني أشرب موية بعد ساعة"), notes ("note that…", find, list, delete), safe maths, Pi system status and which brain is active.
+Weather anywhere, news headlines, web search with a spoken summary, alarms, reminders and timers, notes ("note that…", find, list, delete), safe maths, Pi system status and which brain is active.
+
+**Alarms, reminders and timers** work the same in Arabic and English, and all of them survive a restart.
+
+- "Wake me up at 7" / "صحيني بكرا الساعة سبعة ونص" rings once. Say "every day" / "كل يوم" for a daily alarm.
+- When an alarm rings, BMO listens without the wake word: "five more minutes" / "كمان خمس دقايق" or "snooze" / "غفوة" (10 minutes), or "I'm up" / "صحيت". For 15 minutes after that you can still say it with the wake word.
+- "Remind me to call mom in 20 minutes" / "ذكرني الساعة خمسة أطلع الزبالة".
+- "Set a timer for 10 minutes" / "حط تايمر ربع ساعة للأكل", then "how much time is left?" / "كم باقي على التايمر؟" and "cancel the timer" / "وقف التايمر".
+- If BMO was off when one was due, it tells you when it starts. An alarm up to 10 minutes late still rings.
+
+Plain Arabic sentences like these are understood on the Pi itself (`bmo/alarm_phrases.py`), so they are quick and don't need the brain. Anything less clear goes to the brain.
 
 ### Teaches itself new skills
 
@@ -229,6 +245,8 @@ Local servers (`command`, `args`, `env`, `cwd`) run as child processes; remote o
 | `disabled` | `true` keeps the entry without connecting |
 
 MCP tools are owner-only (the owner's voice, once enrolled), their output goes back to the brain to be put into words, and a server that crashes reconnects on the next call. Each local server's own log is in `data/mcp_<name>.log`. Like the other skills they need the main brain model: while it rests after the free tier's daily limit, they wait too.
+
+**Hidden instructions.** An email, a web page or a sign held up to the camera can contain text written to give BMO orders. So after BMO reads any of those, it may still look things up in that turn, but anything that *does* something (the TV, the PC, a post, a new note) needs a "yes" from you first. The text itself is dropped from the chat afterwards.
 
 #### Gmail (built in, read-only)
 
@@ -274,6 +292,7 @@ The page shows what BMO is doing (listening, thinking, talking) and everything p
 
 It is safe to hand out at work:
 
+- Phones don't get your personal facts, your journal or what you talked about with BMO.
 - Phones can only chat: no tools, so a phone can't touch the TV, PC, email, lights or power.
 - Swear words are refused, in Arabic and English, before BMO says anything, and the brain is told a guest typed it so it keeps the answer clean.
 - Each phone can send one message every 8 seconds, and at most 10 wait in line.
@@ -310,8 +329,8 @@ The phrases below are examples, not a list to memorise. A few short ones ("pause
 | **Phone remote** | "show the remote", "phone remote", "اعرض الريموت", "كود الريموت" |
 | **Instagram** | "post on instagram", "post a story", "make a reel", "اعمل ريل", "post the last reel", "انشر آخر ريل", "نزل السيلفي رقم 15 ع الانستغرام", "check instagram comments", "instagram followers", "show my instagram qr" |
 | **Fun** | "let's play games", "stop games", "chill" / "relax" (lo-fi), "stop relax", "show me a meme", "show me a meme about cats", "tell me a joke", "tell me a fact", "I'm bored", "67" / "ستة سبعة" / "سكس سفن" |
-| **Helpers** | "weather in Riyadh", "latest news", "search for …", "set a timer for 10 minutes", "wake me up at 7", "remind me to call mom in 20 minutes", "what alarms do I have?", "cancel the morning alarm", "add a note to buy milk", "what's 15 times 37?" |
-| **Arabic** | "شغل التلفزيون", "طفي التلفزيون", "كم الساعة؟", "ذكرني أشرب موية بعد ساعة", or anything else in your own words |
+| **Helpers** | "weather in Riyadh", "latest news", "search for …", "set a timer for 10 minutes", "wake me up at 7", "remind me to call mom in 20 minutes", "snooze", "how much time is left?", "what alarms do I have?", "cancel the gym alarm", "add a note to buy milk", "what's 15 times 37?" |
+| **Arabic** | "شغل التلفزيون", "طفي التلفزيون", "كم الساعة؟", "صحيني بكرا الساعة سبعة", "حط تايمر عشر دقايق", "ذكرني أشرب موية بعد ساعة", "شو بتعرف عني؟", "احفظ صوتي باسم أحمد", "كيف كان يومك؟", or anything else in your own words |
 | **Self-coding** | "learn a new skill that …", "write a skill to …" |
 | **System** | "system status", "brain status", "close the image" |
 
@@ -377,8 +396,9 @@ When BMO asks something on its own, such as a greeting with a question, a follow
 | Face and screen | Redraws the face and HUD several times a second |
 | Inner life | Needs, moods, glances, things BMO does on its own, the diary (every 20 s) |
 | Journal | Nightly check-in at `checkin_time` |
-| Alarms | Fires saved alarms and reminders |
-| Instagram | Scheduled posts, stories and comment replies |
+| Alarms | Fires saved alarms, reminders and timers, on the second |
+| Instagram | Scheduled posts, stories and comment replies, one job at a time |
+| Backup | Checks every hour that today's copy of your data exists |
 | Web server | Control page and API on port 8080 |
 
 ### When something fails
@@ -461,50 +481,30 @@ cd ~/aria
 bash setup.sh
 ```
 
-It installs the system packages (PortAudio, ALSA, sox, ffmpeg, espeak), Piper and a default voice, generates the sound effects, creates a Python virtual environment, installs the Python packages, downloads the wake word model, installs Ollama with `llama3.2:3b`, creates the data folders, and finally asks whether to install a systemd service so BMO starts on boot.
+It takes about 10 minutes the first time (more on slow internet), needs about 4 GB of space, and asks a few questions: your name, English or Arabic, and your Groq key (free at [console.groq.com/keys](https://console.groq.com/keys)). It then:
 
-**3. Python packages**
+- installs the system packages: sound, screen, ffmpeg, and the extras for the camera, TV, lo-fi mode and Instagram
+- installs the Python packages into `myenv/`, in the exact versions BMO was tested with (`constraints.txt`)
+- downloads a voice, and the offline Arabic one if you chose Arabic
+- saves your settings in `config.json`, which only your user can read
+- offers Ollama (a brain without internet) and starting BMO by itself when the Pi starts
+- checks that everything works, and says what is missing
 
-```bash
-source venv/bin/activate
-pip install -r requirements.txt
-pip install openwakeword --no-deps
-pip install mediapipe --no-deps
-```
+You can run it again at any time: it keeps your settings and only adds what is missing. `bash setup.sh --yes` asks nothing.
 
-OpenWakeWord is installed without its dependencies on purpose, to avoid a `tflite-runtime` incompatibility with Python 3.13 on the Pi 5. MediaPipe (for [gestures](#gestures)) is too: it asks for the desktop OpenCV, which clashes with the headless one BMO uses; the rest of what it needs is in `requirements.txt`.
+**3. BMO's own voice** (optional)
 
-**4. Voices**
+Put `bmo.onnx` and `bmo.onnx.json` in `voices/` and set `"voice_model": "bmo"`. Voice models are not stored in git because of their size, so a new BMO starts with a British Piper voice.
 
-- **BMO's English voice:** put `bmo.onnx` and `bmo.onnx.json` in `voices/`. Voice models are not stored in git because of their size.
-- **The offline Arabic fallback voice:** `bash download_arabic_voice.sh`. It checks the file against the server's size, so a cut-off download can't pass as complete.
+**4. More settings** (optional)
 
-**5. Camera**
-
-```bash
-rpicam-hello --list-cameras
-```
-
-You should see your camera listed (for example `ov5647`).
-
-**6. Settings**
-
-```bash
-cp config.example.json config.json
-nano config.json
-```
-
-At minimum, add a `groq_api_key` (free at console.groq.com). For the full BMO experience:
+Everything else is in `config.json`; see [Configuration](#configuration). For the full BMO experience:
 
 ```json
 {
-  "assistant_name": "BMO",
   "user_name": "Ahmad",
   "groq_api_key": "gsk_...",
-  "groq_model": "smart",
   "language": "auto",
-  "wake_word_model": "hey bmo",
-  "voice_model": "bmo",
   "input_device": "usb pnp",
   "voice_id_owner": "Ahmad",
   "fish_audio_api_key": "sk-fish-...",
@@ -514,23 +514,34 @@ At minimum, add a `groq_api_key` (free at console.groq.com). For the full BMO ex
 
 Anything you leave out uses the defaults in `bmo/config.py`.
 
-**7. Run**
+**5. Run**
 
 ```bash
+source myenv/bin/activate
 python aria.py              # with the face on screen
 python aria.py --headless   # without a screen
-python aria.py --test       # check the components
+python aria.py --test       # what is installed, what is missing, and how to fix it
 ```
 
 Run `aria.py` from the project root, not as `python -m bmo`, so the skills BMO writes for itself in `dynamic_skills/` can be imported.
 
 Keyboard: **Enter** for push-to-talk, **Space** to interrupt, **Esc** to quit.
 
-To start on boot with the service from `setup.sh`: `sudo systemctl enable --now aria`.
+If you let `setup.sh` start BMO with the Pi, its log is in `journalctl -t bmo -f` (with a screen) or `journalctl -u bmo -f` (without). To undo it, delete `~/.config/autostart/bmo.desktop`, or run `sudo systemctl disable --now bmo`.
 
-**8. Teach BMO who you are**
+**6. Teach BMO who you are**
 
-Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahmad". Then set `voice_id_owner` to your name, so the risky commands only answer to you.
+Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahmad". `setup.sh` already made you the owner (`voice_id_owner`), so from then on the risky commands only answer to you.
+
+**Without the script.** The packages by hand:
+
+```bash
+python3 -m venv myenv
+myenv/bin/pip install -r requirements.txt -c constraints.txt
+myenv/bin/pip install --no-deps -r requirements-nodeps.txt
+```
+
+`requirements.txt` takes PyTorch from its CPU-only index: the ordinary build adds over 3 GB of NVIDIA files. MediaPipe (for [gestures](#gestures)) goes in without its dependencies, because it asks for the desktop OpenCV, which clashes with the headless one BMO uses.
 
 **Optional pieces**
 
@@ -557,7 +568,7 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 
 | Key | Default | What it does |
 |---|---|---|
-| `assistant_name` | `ARIA` | BMO's name (set it to `BMO`) |
+| `assistant_name` | `BMO` | BMO's name |
 | `user_name` | — | Your name; BMO treats you as its creator and best friend |
 | `language` | `english` | `english`, `arabic`, or `auto` (bilingual, detected every turn) |
 | `groq_api_key` | — | Needed for speech-to-text, the brain and vision |
@@ -574,7 +585,7 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 
 | Key | Default | What it does |
 |---|---|---|
-| `wake_word_model` | `alexa` | Use `hey bmo` for the custom model in `wakeword/` |
+| `wake_word_model` | `hey bmo` | A model in `wakeword/` (`hey bmo`, `alexa`, `hey_jarvis`) |
 | `wake_threshold` | `0.5` | Lower wakes more easily, and also on more noise |
 | `wake_threshold_during_tts` | `0.6` | Stricter threshold while BMO talks, so it can't wake itself |
 | `silence_duration` | `1.5` | Seconds of quiet before BMO decides you've finished |
@@ -617,7 +628,7 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 |---|---|---|
 | `vision_model` | `qwen/qwen3.8-27b` | Groq vision model for "what do you see" and roasts |
 | `face_id_enabled` / `face_id_threshold` | `true` / `70` | Face recognition; lower is stricter |
-| `voice_id_enabled` / `voice_id_threshold` | `true` / `0.65` | Voice recognition; higher is stricter |
+| `voice_id_enabled` / `voice_id_threshold` | `true` / `0.65` | Voice recognition; higher is stricter. Below about `0.6` other people can pass as you: `python bmo/tools/voice_check.py` measures the right value for your voice |
 | `voice_id_owner` | — | Your name; locks risky commands to your voice |
 | `face_saturation_boost` / `face_brightness_boost` | `1.0` / `1.0` | Make the face colours pop on a dull screen |
 | `gestures_enabled` | `true` | Hand signs through the camera; see [Gestures](#gestures) |
@@ -640,6 +651,9 @@ Say "hey bmo, remember my face as Ahmad" and "hey bmo, remember my voice as Ahma
 
 | Key | Default | What it does |
 |---|---|---|
+| `backup_enabled` / `backup_dir` / `backup_keep` | `true` / `~/bmo-backups` / `14` | A daily copy of `config.json` and your data; see [Data and privacy](#data-and-privacy) |
+| `log_level` | `info` | How much BMO writes in its log: `debug`, `info`, `warning` or `error` |
+| `log_to_file` | `true` | Keep the log in `data/logs/bmo.log` too, without what people say |
 | `semantic_memory_enabled` | `true` | "What did I say about…" recall |
 | `semantic_embed_model` | `all-minilm` | Ollama embedding model for recall |
 | `semantic_recall_threshold` | `0.35` | How closely a memory must match to be recalled |
@@ -699,6 +713,10 @@ The agent can open and close apps, lock, sleep, restart and shut down, change an
 
 Everything personal stays in `data/`, which is excluded from git.
 
+**Backups.** Once a day BMO saves `config.json` and the files below that can't be made again (not reels or caches) to `~/bmo-backups`, and keeps the last 14. They hold your keys and personal data, so only your user can read them. `backup_dir` can point to a USB stick, which also survives a dead SD card. To make one now, run `myenv/bin/python -m bmo.backup`. To restore, stop BMO and run `unzip -o ~/bmo-backups/bmo-YYYY-MM-DD.zip -d ~/aria`. "Forget everything about me" also takes your memory out of the backups.
+
+**Damaged files.** Files in `data/` are written all-or-nothing, so a power cut can't leave half of one. If one is damaged anyway, BMO keeps it as `<name>.broken-<date>` and starts a fresh one.
+
 | File / folder | What it holds |
 |---|---|
 | `memory.json` | Facts BMO learned about you |
@@ -709,9 +727,10 @@ Everything personal stays in `data/`, which is excluded from git.
 | `selfies/` | Selfies |
 | `life_state.json` | BMO's needs, mood, the day's events and pending follow-ups |
 | `bmo_diary.json` | BMO's diary |
-| `alarms.json`, `reminders.json` | Saved alarms and reminders |
+| `alarms.json`, `reminders.json`, `timers.json` | Saved alarms, reminders and running timers |
 | `ig_*.json`, `ig_tmp/` | Instagram session and history |
 | `reels/` | Reels BMO made, each with a `.json` of its title, voiceover and caption |
+| `logs/` | BMO's log, without what people say, who was recognised, or any keys. If BMO starts by itself with the Pi, the system journal (`journalctl`) also keeps what it shows on screen, and that does include what people say |
 | `cache/` | Pre-rendered sounds (for example the selfie countdown) |
 
 `config.json` (all keys and passwords) is excluded from git too. Use `config.example.json` as the template.
@@ -736,7 +755,15 @@ Everything personal stays in `data/`, which is excluded from git.
 ```
 aria.py                     Entry point (run from the project root)
 bmo/
-  agent.py                  Main loop: wake word, recording, deciding, replying, screen
+  agent.py                  BMO itself: starts every part, then waits, listens and answers
+  core/                     What the agent is made of:
+    listening.py            Wake word, conversation mode, push-to-talk, recording
+    speaking.py             The lines to say, the moving mouth, being interrupted
+    actions.py              Owner lock, "are you sure?", the brain, running a skill
+    commands.py             Memory, journal, quiet mode, voice and face ID, answered at once
+    presence.py             Gestures, alarms, the evening check-in, the inner life
+    screen.py               The face and everything else on the screen
+    voices.py  devices.py  shared.py    Which voice, microphone and sounds, settings and states
   brain.py                  Speech-to-text, the brain (Groq / Ollama), voices, memory
   life.py                   Inner life: needs, moods, things BMO does on its own, diary
   vad.py                    Speech endpointing (started talking? finished?)
@@ -751,7 +778,9 @@ bmo/
   faces.py                  The code-drawn animated face
   hud.py                    Top and bottom status bars
   media.py                  Memes, images and the live camera preview on screen
-  alarms.py                 Alarms and reminders
+  alarms.py                 Alarms, snooze, reminders and timers
+  alarm_phrases.py          "صحيني بكرا الساعة سبعة" → an alarm, without the brain
+  voice_commands.py         Memory, journal, diary and voice/face ID commands, in both languages
   ambient.py                Lo-fi mode
   games.py                  RetroArch launcher
   tv.py                     TV control (ADB, Roku, CEC, SmartThings, HTTP)
@@ -762,6 +791,10 @@ bmo/
   app.py                    Web control page and API (port 8080)
   remote.py                 Phone remote: QR code, messages from phones, swear filter
   config.py                 Default settings
+  self_test.py              python aria.py --test: what is missing, and how to fix it
+  log.py                    BMO's log: on the screen and in data/logs/bmo.log
+  storage.py                Loads and saves JSON files safely (all or nothing)
+  backup.py                 Daily copy of config.json and data/
   paths.py                  Every file path in one place
   skills/
     tools.py                Skills as tools for the brain, instant phrases, "are you sure?" list
@@ -772,10 +805,11 @@ bmo/
     pc_control.py           Talks to the Windows PC agent
     spotify.py  home_assistant.py  notes.py  misc.py
   instagram/                Scheduler, captions, card images, browser automation
-  tools/                    One-off setup scripts (Spotify login, Instagram session import)
+  tools/                    One-off scripts (first settings, voice check, Spotify login, Instagram session import)
 bmo_pc_agent.py             The agent that runs on your Windows PC
 install_pc_agent_task.ps1   Starts the PC agent at Windows login
-setup.sh                    Raspberry Pi setup
+setup.sh                    Installs everything on a Raspberry Pi
+requirements*.txt           Python packages; constraints.txt has the tested versions
 download_arabic_voice.sh    Downloads the offline Arabic voice
 wakeword/                   Wake word models ("hey bmo")
 assets/                     Face detection model
@@ -785,6 +819,7 @@ docs/images/                Pictures for this README
 dynamic_skills/             Skills BMO wrote for itself
 tests/                      test_offline.py (no internet needed) and run_brain_corpus.py,
                             which sends the sentences in commands.json to the real brain
+.github/workflows/          Runs test_offline.py on GitHub at every push
 voices/                     Piper voices (not in git)
 data/                       Everything personal (not in git)
 ```
@@ -793,6 +828,16 @@ data/                       Everything personal (not in git)
 
 ## Troubleshooting
 
+**Where is the log?**
+On the screen or in the journal while BMO runs, and in `data/logs/bmo.log` afterwards (the last 5 MB). `⚠` means something went wrong and BMO found another way; `✗` means it couldn't do what it was asked. To see only those:
+
+```bash
+grep -E "⚠|✗" data/logs/bmo.log
+```
+
+**Something doesn't work after installing or updating.**
+Run `python aria.py --test`. It loads every package and the wake word model for real, and names the fix for whatever is missing.
+
 **BMO doesn't hear me, or only sometimes.**
 Each recording logs how much speech was heard, e.g. `[REC] Finished. Duration: 1.9s, speech: 0.9s (strong)`. If you often see `(none)` or `(weak)` while talking, your voice is reaching the mic too quietly. Move the mic closer to where you talk and away from fans. A better USB microphone helps more than any setting.
 
@@ -800,7 +845,7 @@ Each recording logs how much speech was heard, e.g. `[REC] Finished. Duration: 1
 `wake_threshold` is too low. False wakes are harmless, because BMO gives up quietly if nobody speaks. But a very low threshold also lets a TV or video wake it.
 
 **The Arabic voice sounds robotic or different.**
-Look for `[TTS] Fish Audio HTTP 402` in the log. It means your Fish account has no API credit for the chosen model. Set `"fish_audio_model": "s2.1-pro-free"` or add credit. Without Fish, BMO uses Groq's Saudi voice, which the free Groq plan limits to 100 requests a day, and then the local voice.
+Look for `[TTS] ⚠ Fish Audio HTTP 402` in the log. It means your Fish account has no API credit for the chosen model. Set `"fish_audio_model": "s2.1-pro-free"` or add credit. Without Fish, BMO uses Groq's Saudi voice, which the free Groq plan limits to 100 requests a day, and then the local voice.
 
 **BMO doesn't greet me when I come home.**
 Greetings need a face enrolment ("remember my face as …") and the camera able to see you. BMO also stays quiet during quiet hours, in quiet mode, and while music, games or anything on screen is active.
@@ -812,7 +857,7 @@ Greetings need a face enrolment ("remember my face as …") and the camera able 
 Add the sentence to `tests/commands.json` with what should happen, run `myenv/bin/python tests/run_brain_corpus.py --only "<words>"`, and adjust the tool descriptions in `bmo/skills/tools.py`. When Groq is down, BMO uses the stricter phrase table, so say it plainly: "play Daft Punk on spotify", "next song".
 
 **BMO says a command is owner-only, but it's me.**
-Your voice wasn't recognised this time (a cold, a noisy room). Say it again closer to the mic, or refresh your profile with "remember my voice as Ahmad".
+Your voice wasn't recognised this time (a cold, a noisy room). Say it again closer to the mic, or refresh your profile with "remember my voice as Ahmad". Don't just lower `voice_id_threshold`, because that lets other people in: stop BMO and run `python bmo/tools/voice_check.py`, which measures a safe value.
 
 **The log shows `onnxruntime … Failed to detect devices under /sys/class/drm`.**
 Harmless. ONNX Runtime looks for a GPU the Pi doesn't have.

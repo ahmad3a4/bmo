@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Spotify OAuth setup helper — run this ONCE in a terminal before starting ARIA.
+Spotify OAuth setup helper — run this ONCE in a terminal before starting BMO.
 Runnable directly: python bmo/tools/spotify_setup.py
 """
 import json, os, webbrowser

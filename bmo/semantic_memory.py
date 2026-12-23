@@ -12,13 +12,17 @@ Groq+Ollama stack, so no new dependency — and works fully offline. If Ollama
 or the embedding model isn't available, recall degrades to plain keyword
 overlap instead of failing outright.
 """
-import os
-import json
 import math
+import re
 import time
 import threading
 
-from bmo.paths import DATA_DIR, SEMANTIC_MEMORY_FILE as STORE_FILE
+from bmo.alarm_phrases import fold
+from bmo.paths import SEMANTIC_MEMORY_FILE as STORE_FILE
+from bmo.storage import load_json, save_json
+from bmo.log import get_log
+
+log = get_log("SEMEM")
 
 MAX_MEMORIES = 300
 
@@ -30,17 +34,11 @@ except ImportError:
 
 
 def _load():
-    try:
-        with open(STORE_FILE) as f:
-            return json.load(f)
-    except Exception:
-        return []
+    return load_json(STORE_FILE, [])
 
 
 def _save(data):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(STORE_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+    save_json(STORE_FILE, data)
 
 
 def _cosine(a, b):
@@ -50,6 +48,37 @@ def _cosine(a, b):
     if na == 0 or nb == 0:
         return 0.0
     return dot / (na * nb)
+
+
+# Too common to say anything about the topic (fold()ed).
+_COMMON = set("the a an of to in on at and or is was are my your i you it that this about for with do did me we "
+              "في من علي عن مع شو ايش وش هو هي انا انت انتي هاد هاي هذا هذي هذه يلي اللي كان كانت لما بس كمان يا ما لا "
+              "او اذا كل شي اشي عند عندي لي الي ال".split())
+_ENDINGS = ("ها", "هم", "نا", "ات", "ين", "ون", "ي", "ك", "ه")
+
+
+def _keywords(text):
+    """The words that carry the topic, without what Arabic glues to them, so "الامتحان"
+    finds "امتحاني" and "بالامتحان"."""
+    out = set()
+    for w in fold(text).split():
+        if w in _COMMON or len(w) < 2:
+            continue
+        if re.match("[\u0621-\u064A]", w):
+            for prefix in ("وال", "بال", "فال", "كال", "عال", "لل", "ال"):
+                if w.startswith(prefix) and len(w) - len(prefix) >= 3:
+                    w = w[len(prefix):]
+                    break
+            for ending in _ENDINGS:
+                if w.endswith(ending) and len(w) - len(ending) >= 3:
+                    w = w[:-len(ending)]
+                    if len(ending) < 3 and ending not in ("ات", "ين", "ون") and len(w) > 3 and w.endswith("ت"):
+                        w = w[:-1]                      # "سيارتي" is "سيارة" with a "my"
+                    break
+        elif len(w) > 3 and w.endswith("s"):
+            w = w[:-1]
+        out.add(w)
+    return out - _COMMON
 
 
 class SemanticMemory:
@@ -62,11 +91,11 @@ class SemanticMemory:
         self._warned      = False
 
         if enabled and not HAS_OLLAMA:
-            print("[SEMEM] 'ollama' package not installed — recall will use "
-                  "plain keyword matching instead of semantic search.", flush=True)
+            log.warning("'ollama' package not installed — recall will use "
+                        "plain keyword matching instead of semantic search.")
         else:
-            print(f"[SEMEM] Ready. {len(self._memories)} stored memories "
-                  f"(model={embed_model}).", flush=True)
+            log.info(f"Ready. {len(self._memories)} stored memories "
+                     f"(model={embed_model}).")
 
     def _embed(self, text):
         if not self.enabled:
@@ -76,8 +105,8 @@ class SemanticMemory:
             return list(resp.embeddings[0])
         except Exception as e:
             if not self._warned:
-                print(f"[SEMEM] Embedding unavailable ({e}) — falling back to "
-                      f"keyword search. Run: ollama pull {self.embed_model}", flush=True)
+                log.warning(f"Embedding unavailable ({e}) — falling back to "
+                            f"keyword search. Run: ollama pull {self.embed_model}")
                 self._warned = True
             return None
 
@@ -112,8 +141,8 @@ class SemanticMemory:
             if scored:
                 return [m["text"] for score, m in scored[:top_k] if score >= self.threshold]
 
-        q_words = set(query.lower().split())
-        scored = [(len(q_words & set(m["text"].lower().split())), m) for m in memories]
+        q_words = _keywords(query)
+        scored = [(len(q_words & _keywords(m["text"])), m) for m in memories]
         scored = [(s, m) for s, m in scored if s > 0]
         scored.sort(key=lambda x: x[0], reverse=True)
         return [m["text"] for _, m in scored[:top_k]]

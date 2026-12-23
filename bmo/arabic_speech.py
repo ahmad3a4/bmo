@@ -57,6 +57,71 @@ def spoken_time(now=None, dialect="saudi"):
     return " ".join(w for w in ("الساعة", hour, words, _part_of_day(hour24)) if w)
 
 
+def spoken_clock(hhmm, dialect="saudi"):
+    """'19:05' -> 'الساعة سبعة وخمسة المسا', to the minute (an alarm's time must be exact)."""
+    d = dialect if dialect in _HOURS else "saudi"
+    try:
+        t = datetime.datetime.strptime(hhmm, "%H:%M")
+    except (TypeError, ValueError):
+        return str(hhmm)
+    if t.minute % 5 == 0:
+        return spoken_time(t, d)
+    return f"الساعة {_HOURS[d][t.hour % 12]} و{_count(t.minute, 'minute', d)} {_part_of_day(t.hour)}"
+
+
+# "3 دقايق": 1 and 2 have their own words, 3-10 take the plural, 11 and up the singular.
+_UNITS = {"hour": ("ساعة", "ساعتين", "ساعات"), "minute": ("دقيقة", "دقيقتين", "دقايق"),
+          "second": ("ثانية", "ثانيتين", "ثواني")}
+_FEW = {"amman": ["تلات", "أربع", "خمس", "ست", "سبع", "تمن", "تسع", "عشر"],
+        "saudi": ["ثلاث", "أربع", "خمس", "ست", "سبع", "ثمان", "تسع", "عشر"]}
+
+
+def _count(n, unit, dialect="saudi"):
+    one, two, few = _UNITS[unit]
+    if n == 1:
+        return one
+    if n == 2:
+        return two
+    if 3 <= n <= 10:
+        return f"{_FEW[dialect if dialect in _FEW else 'saudi'][n - 3]} {few}"
+    return f"{n} {one}"
+
+
+def spoken_duration(seconds, dialect="saudi"):
+    """5400 -> 'ساعة ونص', 600 -> 'عشر دقايق', the way people say it."""
+    third = "تلت" if dialect == "amman" else "ثلث"
+    seconds = max(1, int(round(seconds)))
+    h, rest = divmod(seconds, 3600)
+    m, s = divmod(rest, 60)
+    part = {15: "ربع", 20: third, 30: "نص"}.get(m) if not s else None
+    if part:
+        return f"{_count(h, 'hour', dialect)} و{part}" if h else f"{part} ساعة"
+    words = [_count(n, u, dialect) for n, u in ((h, "hour"), (m, "minute"), (s, "second")) if n]
+    return " و".join(words)
+
+
+def spoken_day(day, today, dialect="saudi"):
+    """'اليوم', 'بكرا', or 'يوم الخميس' for a date in the coming week."""
+    ahead = (day - today).days
+    if ahead <= 0:
+        return "اليوم"
+    if ahead == 1:
+        return "بكرا" if dialect == "amman" else "بكرة"
+    return f"يوم {_DAYS[day.weekday()]}"
+
+
+def spoken_past_day(day, today, dialect="saudi"):
+    """'اليوم', 'مبارح', 'يوم الخميس', or 'قبل 9 يوم' for a date gone by."""
+    ago = (today - day).days
+    if ago <= 0:
+        return "اليوم"
+    if ago == 1:
+        return "مبارح" if dialect == "amman" else "أمس"
+    if ago < 7:
+        return f"يوم {_DAYS[day.weekday()]}"
+    return "قبل أسبوع" if ago == 7 else f"قبل {ago} {'أيام' if ago <= 10 else 'يوم'}"
+
+
 def spoken_date(now=None, dialect="saudi"):
     d = dialect if dialect in _MONTHS else "saudi"
     now = now or datetime.datetime.now()
@@ -88,6 +153,7 @@ _RESULTS = [
      "ما أقدر أشغّل وضع المحادثة: كاشف الصوت مو منزّل."),
     # TV
     (r"^TV turned on", "ضوّيت التلفزيون.", "شغّلت التلفزيون."),
+    (r"^TV is already off", "التلفزيون طافي أصلاً.", "التلفزيون طافي من قبل."),
     (r"^(?:TV turned off|TV standby)", "طفّيت التلفزيون.", "طفّيت التلفزيون."),
     (r"^TV unmuted", "رجّعت صوت التلفزيون.", "رجّعت صوت التلفزيون."),
     (r"^TV muted", "سكّرت صوت التلفزيون.", "كتمت صوت التلفزيون."),
@@ -126,6 +192,14 @@ _RESULTS = [
      "الإنستغرام طلّعني من الحساب، فالريل ما نزل. حط جلسة إنستغرام جديدة، وبعدين احكيلي انشر آخر ريل.",
      "الإنستقرام طلّعني من الحساب، فالريل ما نزل. حط جلسة إنستقرام جديدة، وبعدين قول لي انشر آخر ريل."),
     (r"^Posting it now! I'll tell you when it's up", "عم بنزّلها هلأ! بحكيلك لما تنزل.", "جالس أنزّلها الحين! أقولك إذا نزلت."),
+    (r"^I'm still busy with another Instagram job", "لسا عم بخلّص شغلة ع الإنستغرام. إنت اللي بعدها!",
+     "للحين أخلّص شغلة في الإنستقرام. دورك بعدها!"),
+    (r"^I'm busy with Instagram right now", "مشغول بالإنستغرام هلأ. اسألني كمان دقيقة.",
+     "مشغول بالإنستقرام الحين. اسألني بعد دقيقة."),
+    (r"^Instagram didn't answer", "الإنستغرام ما رد. شوف اللوج.", "الإنستقرام ما رد. شوف اللوج."),
+    (r"^The Instagram account has (.+?) followers", "حساب الإنستغرام عنده {1} متابع.", "حساب الإنستقرام عنده {1} متابع."),
+    (r"^I can't read Instagram comments", "ما بأدر أقرا كومنتات الإنستغرام بطريقة الدخول هاي، آسف.",
+     "ما أقدر أقرأ تعليقات الإنستقرام بطريقة الدخول هذي، آسف."),
     (r"^Your photo is up on Instagram", "الصورة نزلت ع الإنستغرام!", "الصورة نزلت في الإنستقرام!"),
     (r"^Instagram logged me out, so the photo isn't up", "الإنستغرام طلّعني من الحساب، فالصورة ما نزلت. حط جلسة جديدة أول.",
      "الإنستقرام طلّعني من الحساب، فالصورة ما نزلت. حط جلسة جديدة أول."),
@@ -139,6 +213,28 @@ _RESULTS = [
     (r"^Scan the QR code on my screen to send me messages", "امسحوا الكود اللي على شاشتي وابعتولي رسايل من جوالاتكم!",
      "امسحوا الكود اللي على شاشتي وأرسلوا لي رسايل من جوالاتكم!"),
     (r"phone remote is turned off", "الريموت تبع الجوال مطفي.", "ريموت الجوال مطفي."),
+    # Voice and face ID ("{1+}" is a list of names)
+    (r"^Got it, refined your voice profile, (.+?)!", "تمام يا {1}، صرت أعرف صوتك أحسن!", "تمام يا {1}، صرت أعرف صوتك أحسن!"),
+    (r"^Nice to meet you, (.+?)! I'll remember your voice", "تشرفنا يا {1}! حفظت صوتك.", "تشرفنا يا {1}! حفظت صوتك."),
+    (r"^Voice recognition isn't set up", "تمييز الأصوات مش مركّب عندي.", "تمييز الأصوات مو مركّب عندي."),
+    (r"^Couldn't process that recording", "ما زبط معي التسجيل، احكيها كمان مرة.", "ما ضبط معي التسجيل، قولها مرة ثانية."),
+    (r"^That was too short or quiet for me to learn your voice",
+     "كان صوتك قصير أو واطي وما لحقت أتعلمه. احكيها كمان مرة بجملة أطول.",
+     "كان صوتك قصير أو واطي وما لحقت أتعلمه. قولها مرة ثانية بجملة أطول."),
+    (r"^I've forgotten (.+?)'s voice", "نسيت صوت {1}.", "نسيت صوت {1}."),
+    (r"^I don't have a voice profile for (.+?)\.?$", "ما بعرف صوت {1} أصلاً.", "ما أعرف صوت {1} أصلاً."),
+    (r"^I don't recognize anyone's voice yet", "لسا ما بعرف صوت حدا. احكي: احفظ صوتي باسم، وبعدها اسمك!",
+     "للحين ما أعرف صوت أحد. قول: احفظ صوتي باسم، وبعدها اسمك!"),
+    (r"^I know these voices: (.+?)\.?$", "بعرف صوت {1+}.", "أعرف صوت {1+}."),
+    (r"^Face ID isn't set up", "تمييز الوجوه مش مركّب عندي.", "تمييز الوجوه مو مركّب عندي."),
+    (r"^I couldn't get a clear look at your face, (.+?)\. ", "ما شفت وجهك منيح يا {1}. جرّب بضو أحسن؟",
+     "ما شفت وجهك زين يا {1}. جرّب بإضاءة أحسن؟"),
+    (r"^Got it! I'll remember what (.+?) looks like", "تمام! حفظت وجه {1}.", "تمام! حفظت وجه {1}."),
+    (r"^I don't know anyone named (.+?) by face", "ما بعرف وجه {1} أصلاً.", "ما أعرف وجه {1} أصلاً."),
+    (r"^Okay, I've forgotten what (.+?) looks like", "تمام، نسيت وجه {1}.", "تمام، نسيت وجه {1}."),
+    (r"^I don't recognize anyone by face yet", "لسا ما بعرف وجه حدا.", "للحين ما أعرف وجه أحد."),
+    (r"^I recognize these faces: (.+?)\.?$", "بعرف وجه {1+}.", "أعرف وجه {1+}."),
+    (r"^Alarms are not available", "المنبهات مش شغّالة عندي هلأ.", "المنبهات مو شغّالة عندي الحين."),
     (r"brain couldn't process it|roast circuits", "عقلي علّق شوي، جرّب كمان مرة.", "مخي علّق شوي، جرّب مرة ثانية."),
     (r"^(?:Could not|Spotify error|Volume error|Error)", "ما زبطت معي، جرّب كمان مرة.", "ما ضبطت معي، جرّب مرة ثانية."),
 ]
@@ -151,6 +247,6 @@ def arabic_result(text, dialect="saudi"):
         if m:
             line = amman if dialect == "amman" else saudi
             for i, g in enumerate(m.groups(), 1):
-                line = line.replace("{%d}" % i, g.strip())
+                line = line.replace("{%d}" % i, g.strip()).replace("{%d+}" % i, " و".join(g.strip().split(", ")))
             return line
     return text

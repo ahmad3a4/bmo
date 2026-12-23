@@ -31,12 +31,14 @@ ALARMS_FILE          = os.path.join(DATA_DIR, "alarms.json")
 GMAIL_CREDENTIALS    = os.path.join(DATA_DIR, "gmail_credentials.json")   # Google OAuth client (you download it)
 GMAIL_TOKEN          = os.path.join(DATA_DIR, "gmail_token.json")         # written by bmo/tools/gmail_setup.py
 REMINDERS_FILE       = os.path.join(DATA_DIR, "reminders.json")
+TIMERS_FILE          = os.path.join(DATA_DIR, "timers.json")
 SEMANTIC_MEMORY_FILE = os.path.join(DATA_DIR, "semantic_memory.json")
 VOICEPRINTS_FILE     = os.path.join(DATA_DIR, "voiceprints.json")
 LIFE_STATE_FILE      = os.path.join(DATA_DIR, "life_state.json")
 SELFIES_DIR          = os.path.join(DATA_DIR, "selfies")
 CACHE_DIR            = os.path.join(DATA_DIR, "cache")
 DIARY_FILE           = os.path.join(DATA_DIR, "bmo_diary.json")
+LOG_FILE             = os.path.join(DATA_DIR, "logs", "bmo.log")          # written by bmo/log.py
 
 # Face ID (bmo/face_id.py) — distinct from FACES_DIR above, which holds the
 # TFT emotion-display assets, not biometric data.

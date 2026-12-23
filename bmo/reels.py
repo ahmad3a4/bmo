@@ -29,6 +29,10 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps, ImageStat
 
 from bmo import camera
 from bmo.paths import DATA_DIR, SELFIES_DIR
+from bmo.log import PRIVATE, get_log
+
+selfie_post_log = get_log("SELFIE-POST")
+reel_log = get_log("REEL")
 
 REELS_DIR = os.path.join(DATA_DIR, "reels")
 CLIP_S = 8
@@ -355,7 +359,7 @@ class ReelMaker:
             if media:
                 media.show_image(square)
             caption = self.write_caption(self.describe(path), arabic, dialect)
-            print(f"[SELFIE-POST] #{n} {os.path.basename(path)}: {caption}", flush=True)
+            selfie_post_log.info(f"#{n} {os.path.basename(path)}: {caption}", extra=PRIVATE)
             self._wait_quiet(15)
             act = {"action": "post_photo_file", "path": square, "caption": caption}
             if arabic:
@@ -364,7 +368,7 @@ class ReelMaker:
             a.enqueue(self.say("s_ask", arabic, n=n, caption=strip_emoji(caption)))
             a._listen_for_reply = True
         except Exception as e:
-            print(f"[SELFIE-POST] Failed: {type(e).__name__}: {e}", flush=True)
+            selfie_post_log.error(f"Failed: {type(e).__name__}: {e}")
             a.enqueue(self.say("failed", arabic))
 
     def write_caption(self, seen, arabic, dialect):
@@ -456,7 +460,8 @@ class ReelMaker:
             sheet = contact_sheet(frames, os.path.join(work, "sheet.jpg"))
             seen = self.describe(sheet)
             script = self.write(seen, arabic, dialect)
-            print(f"[REEL] Saw: {seen[:120]!r}\n[REEL] Script: {script}", flush=True)
+            reel_log.info(f"Saw: {seen[:120]!r}", extra=PRIVATE)
+            reel_log.info(f"Script: {script}", extra=PRIVATE)
             voice_wav = render_voice(getattr(a, "voice", None), script["voiceover"],
                                      os.path.join(work, "voice.wav"))
             video = os.path.join(REELS_DIR, f"reel_{stamp}.mp4")
@@ -464,13 +469,13 @@ class ReelMaker:
                        voiceover=script["voiceover"], work_dir=work, look=color_fix(sheet))
             with open(video[:-4] + ".json", "w") as f:
                 json.dump(dict(script, seen=seen, video=video), f, ensure_ascii=False, indent=2)
-            print(f"[REEL] Made {video} in {time.time() - t0:.1f}s", flush=True)
+            reel_log.info(f"Made {video} in {time.time() - t0:.1f}s")
             self.last = {"video": video, "caption": script["caption"], "title": script["title"]}
             self._wait_quiet(30)
             self.play(video)
             self._offer(video, script["caption"], arabic, dialect, who)
         except Exception as e:
-            print(f"[REEL] Failed: {type(e).__name__}: {e}", flush=True)
+            reel_log.error(f"Failed: {type(e).__name__}: {e}")
             a.enqueue(self.say("failed", arabic))
         finally:
             self.busy = False
@@ -555,9 +560,9 @@ class ReelMaker:
                     text = re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
                     if text:
                         return text
-                print(f"[REEL] Vision {model}: HTTP {r.status_code} {r.text[:150]}", flush=True)
+                reel_log.warning(f"Vision {model}: HTTP {r.status_code} {r.text[:150]}")
             except Exception as e:
-                print(f"[REEL] Vision {model}: {e}", flush=True)
+                reel_log.warning(f"Vision {model}: {e}")
         return ""
 
     def write(self, seen, arabic, dialect):
@@ -621,7 +626,7 @@ class ReelMaker:
             os.remove(audio)
             time.sleep(0.5)
         except Exception as e:
-            print(f"[REEL] Preview failed: {e}", flush=True)
+            reel_log.warning(f"Preview failed: {e}")
         finally:
             media.clear()
 
@@ -712,7 +717,7 @@ def render_voice(voice, text, path):
                         w.writeframes(pcm)
                     return path
         except Exception as e:
-            print(f"[REEL] Fish voice failed: {e}", flush=True)
+            reel_log.warning(f"Fish voice failed: {e}")
         v = getattr(v, "fallback", None) or v
     if hasattr(v, "render_clips"):
         clips = v.render_clips([text], os.path.dirname(path))

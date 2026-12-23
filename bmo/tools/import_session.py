@@ -36,6 +36,7 @@ def import_session():
 
     with open(session_file, "w") as f:
         json.dump(session_data, f, indent=4)
+    os.chmod(session_file, 0o600)   # it logs in as you
 
     print(f"\n[✓] Session saved to {session_file}!")
     print("You can now start BMO. It will use login_by_sessionid() to connect.")

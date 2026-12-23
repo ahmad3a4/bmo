@@ -5,6 +5,8 @@ import shutil
 import subprocess
 import threading
 
+from bmo.log import get_log
+
 # Two rpicam processes at once fail with "camera in use".
 _LOCK = threading.Lock()
 # How many callers are waiting for the camera. The gesture watcher, which holds it
@@ -60,13 +62,13 @@ def capture(out_path, width=1024, height=768, timeout_ms=1200, label="CAMERA"):
                 capture_output=True, timeout=10,
             )
     except CameraBusy:
-        print(f"[{label}] Camera busy — skipped.", flush=True)
+        get_log(label).warning("Camera busy — skipped.")
         return None
     except Exception as e:
-        print(f"[{label}] Capture error: {e}", flush=True)
+        get_log(label).warning(f"Capture error: {e}")
         return None
     if result.returncode != 0 or not os.path.exists(out_path):
         err = (result.stderr or b"").decode(errors="replace")[-300:]
-        print(f"[{label}] Capture failed: {err}", flush=True)
+        get_log(label).warning(f"Capture failed: {err}")
         return None
     return out_path

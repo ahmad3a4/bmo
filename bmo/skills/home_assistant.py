@@ -1,5 +1,9 @@
 import requests
 
+from bmo.log import get_log
+
+log = get_log("HA")
+
 
 # ─── Home Assistant ───────────────────────────────────────────────────────────
 class HomeAssistantSkill:
@@ -8,7 +12,7 @@ class HomeAssistantSkill:
         self.token = cfg.get("home_assistant_token", "")
         self.enabled = bool(self.url and self.token)
         if self.enabled:
-            print("[HA] Home Assistant configured.", flush=True)
+            log.info("Home Assistant configured.")
 
     def _headers(self):
         return {
@@ -16,16 +20,31 @@ class HomeAssistantSkill:
             "Content-Type": "application/json"
         }
 
+    @staticmethod
+    def _problem(r):
+        """What went wrong, in words, or None if Home Assistant accepted the request."""
+        if r.status_code < 400:
+            return None
+        if r.status_code in (401, 403):
+            return "Home Assistant refused my access token. Check home_assistant_token in config.json."
+        if r.status_code == 404:
+            return "Home Assistant doesn't know that device."
+        return f"Home Assistant couldn't do that (error {r.status_code})."
+
     def _call(self, domain, service, entity_id):
         if not self.enabled:
             return "Home Assistant is not configured."
         try:
             url = f"{self.url}/api/services/{domain}/{service}"
-            requests.post(url, headers=self._headers(),
-                          json={"entity_id": entity_id}, timeout=5)
-            action = service.replace("_", " ")
+            r = requests.post(url, headers=self._headers(),
+                              json={"entity_id": entity_id}, timeout=5)
+            problem = self._problem(r)
+            if problem:
+                return problem
             entity = entity_id.split(".")[-1].replace("_", " ")
-            return f"Turning {action.split('turn_')[-1]} {entity}."
+            if service == "toggle":
+                return f"Toggling {entity}."
+            return f"Turning {service.replace('turn_', '')} {entity}."
         except Exception as e:
             return f"Home Assistant error: {e}"
 
@@ -44,7 +63,11 @@ class HomeAssistantSkill:
             return "Home Assistant is not configured."
         try:
             url = f"{self.url}/api/states/{entity}"
-            r   = requests.get(url, headers=self._headers(), timeout=5).json()
+            r   = requests.get(url, headers=self._headers(), timeout=5)
+            problem = self._problem(r)
+            if problem:
+                return problem
+            r     = r.json()
             state = r.get("state", "unknown")
             name  = r.get("attributes", {}).get("friendly_name",
                            entity.split(".")[-1].replace("_", " "))
@@ -59,7 +82,11 @@ class HomeAssistantSkill:
             return "Home Assistant is not configured."
         try:
             url = f"{self.url}/api/states"
-            states = requests.get(url, headers=self._headers(), timeout=5).json()
+            r = requests.get(url, headers=self._headers(), timeout=5)
+            problem = self._problem(r)
+            if problem:
+                return problem
+            states = r.json()
             lights   = [s["entity_id"] for s in states if s["entity_id"].startswith("light.")][:5]
             switches = [s["entity_id"] for s in states if s["entity_id"].startswith("switch.")][:5]
             result   = []

@@ -10,6 +10,10 @@ import random
 import time
 import colorsys
 
+from bmo.log import get_log
+
+log = get_log("BMO FACES")
+
 
 def boost_color(hex_color, sat_mult=1.0, val_mult=1.0):
     """Scale a #rrggbb color's saturation/brightness — cheap compensation for
@@ -151,7 +155,7 @@ class BMOFaces:
         self._eye_jitter_y = 0.0
         self._six_until = 0.0    # the 6-7 move, over whatever face is showing
 
-        print("[BMO FACES] Fluid Face System Online.", flush=True)
+        log.info("Fluid Face System Online.")
 
     def preload(self): pass
 

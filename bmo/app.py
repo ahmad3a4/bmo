@@ -6,26 +6,20 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import urllib.parse
 import re
 
-from bmo.paths import WEB_DIR, CONFIG_PATH as _CFG_PATH
+from bmo.config import load_config, update_config
+from bmo.paths import WEB_DIR
+from bmo.log import PRIVATE, get_log
+
+log = get_log("API")
 
 
 def _load_or_create_token():
-    """Load api_token from config.json, generating and persisting one if absent."""
-    try:
-        with open(_CFG_PATH) as f:
-            cfg = json.load(f)
-    except Exception:
-        cfg = {}
-    token = cfg.get("api_token")
+    """The api_token from config.json; a new one is made and saved if there is none."""
+    token = load_config().get("api_token")
     if not token:
         token = secrets.token_hex(16)
-        cfg["api_token"] = token
-        try:
-            with open(_CFG_PATH, "w") as f:
-                json.dump(cfg, f, indent=4)
-            print(f"[API] Generated new api_token and saved to config.json: {token}", flush=True)
-        except Exception as e:
-            print(f"[API] Could not persist api_token: {e}", flush=True)
+        if update_config(api_token=token):
+            log.info("Made a new api_token for the web page; it's in config.json.")
     return token
 
 
@@ -54,9 +48,8 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
         return getattr(self.agent, "remote", None) if self.agent else None
 
     def log_message(self, fmt, *args):
-        # Phones poll the feed every 2 s: keep those out of the log.
-        if "/api/remote/feed" not in str(args[0] if args else ""):
-            super().log_message(fmt, *args)
+        # Many (phones poll every 2 s), and with the phone remote's key in the address.
+        log.debug(fmt % args, extra=PRIVATE)
 
     def do_GET(self):
         url = urllib.parse.urlparse(self.path)
@@ -183,10 +176,17 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
         quick = match_fast(text)
         if quick and quick.get("action") != "mcp_call":
             if re.search(r"[\u0600-\u06FF]", text):
-                from bmo.agent import CFG
+                from bmo.core.shared import CFG
                 quick = dict(quick, lang="ar", dialect=CFG.get("arabic_dialect", "saudi"))
             self.agent._run_action(quick, text)
             self.agent._set_state("idle", "")
+            self.agent.sfx.play("done")
+            return
+
+        # "list alarms", "cancel the gym alarm"…
+        answer = self.agent._check_alarm_shortcut(low)
+        if answer:
+            self.agent.enqueue(answer)
             self.agent.sfx.play("done")
             return
 
@@ -209,7 +209,7 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
         try:
             self.agent.ai.learn(text)  # the web API needs the owner's token
             reply = self.agent.ai.ask(text + "\n(OOC: CRITICAL INSTRUCTION: Keep it short!)")
-            safe_reply = reply.replace("'", "").replace("<think>", "").replace("</think>", "")
+            safe_reply = reply.replace("<think>", "").replace("</think>", "")
 
             extracted_emotion = None
             for tag in ["[HAPPY]", "[SAD]", "[ANGRY]", "[EXCITED]", "[CONFUSED]", "[LAUGH]", "[IN_LOVE]"]:
@@ -225,7 +225,7 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
                 self.agent.enqueue(s)
             self.agent.sfx.play("done")
         except Exception as e:
-            print(f"[API] Error in LLM thread: {e}")
+            log.exception(f"Couldn't answer the web page: {e}")
 
 def run_server(agent, port=8080):
     BMOAPIHandler.agent = agent
@@ -237,7 +237,7 @@ def run_server(agent, port=8080):
     server_address = ('', port)
     ThreadingHTTPServer.daemon_threads = True
     httpd = ThreadingHTTPServer(server_address, BMOAPIHandler)
-    print(f"[API] Starting BMO Web App on port {port}...")
+    log.info(f"Starting BMO Web App on port {port}...")
     httpd.serve_forever()
 
 def start_bmo_app(agent, port=8080):

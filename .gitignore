@@ -10,6 +10,7 @@ venv/
 # Large binary assets — not source, don't belong in git history
 voices/*.onnx
 voices/*.onnx.json
+voices/*.part
 piper/
 piper_linux_x86_64.tar.gz
 bmo_training_clips.tar.gz

@@ -1,7 +1,6 @@
 """BMO's inner life: needs that drift over time, a mood, things BMO does on its own, and a nightly diary."""
 import datetime
 import json
-import os
 import random
 import re
 import threading
@@ -9,7 +8,13 @@ import time
 
 import requests
 
-from bmo.paths import DATA_DIR, LIFE_STATE_FILE, DIARY_FILE
+from bmo.alarm_phrases import fold
+from bmo.brain import arabic_reply_rule, is_arabic_text, transliterate_name_ar
+from bmo.paths import LIFE_STATE_FILE, DIARY_FILE
+from bmo.storage import load_json, save_json
+from bmo.log import PRIVATE, get_log
+
+log = get_log("LIFE")
 
 GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
 LIFE_MODEL   = "openai/gpt-oss-20b"
@@ -72,6 +77,13 @@ FOLLOWUP_CUES = re.compile(
     r"match|tournament|party|wedding|date|deadline|presentation|meeting|birthday|"
     r"sick|ill|headache|stressed|nervous|worried)\b")
 
+# The same for Arabic, on fold()ed text; "عندي امتحاني", "بالمستشفى", "والموعد" count too.
+FOLLOWUP_CUES_AR = re.compile(
+    r"\b(?:و|ف)?(?:ب|ل|ع)?(?:ال|ل)?(?:بكرا|بكره|باكر|غدا|الليله|ليله|العصر|المسا|الاسبوع الجاي|"
+    r"امتحان|اختبار|فحص|كويز|مقابله|موعد|دكتور|طبيب|مستشفي|سفر|مسافر|مسافره|رحله|طياره|مباراه|ماتش|بطوله|حفله|عرس|"
+    r"زواج|خطوبه|ميلاد|تسليم|عرض|اجتماع|عزيمه|مشروع|مريض|مريضه|تعبان|تعبانه|صداع|راسي|بوجعني|يوجعني|"
+    r"مضغوط|مضغوطه|متوتر|متوتره|قلقان|قلقانه|خايف|خايفه)(?:ي|نا|ات|ين)?\b")
+
 FALLBACK = {
     "greet":    ["{name}! You're back! BMO missed you!", "Yay, {name} is here! Hi hi hi!"],
     "followup": ["Hey {name}, how did {topic} go?"],
@@ -81,6 +93,35 @@ FALLBACK = {
                  "La la la, BMO is singing a song about socks.",
                  "Football, do you ever wonder if we are the game, and someone is playing us?"],
 }
+
+# What BMO says in Arabic when the brain can't be reached, and its fixed lines.
+FALLBACK_AR = {
+    "amman": {
+        "greet":    ["{name}! أخيراً رجعت! بيمو اشتاقلك!", "هييي، {name} هون! هلا هلا هلا!"],
+        "followup": ["{name}، طمّني، شو صار مع {topic}؟"],
+        "engage":   ["بسسس. هاي. بيمو زهقان. بدك نلعب لعبة؟", "ألوووو؟ في حدا بدو يسلّي بيمو؟"],
+        "solo":     ["بيمو هسا محقق. مين أكل آخر بسكوتة؟ طلع أنا.", "لا لا لا، بيمو بغنّي أغنية عن الجرابات.",
+                     "فوتبول، بتفكر إنه إحنا اللعبة وفي حدا عم يلعب فينا؟"],
+    },
+    "saudi": {
+        "greet":    ["{name}! أخيراً رجعت! بيمو اشتاق لك!", "هييي، {name} هنا! هلا هلا هلا!"],
+        "followup": ["{name}، طمّني، وش صار مع {topic}؟"],
+        "engage":   ["بسسس. هاي. بيمو طفشان. تبي نلعب لعبة؟", "ألوووو؟ فيه أحد يبي يسلّي بيمو؟"],
+        "solo":     ["بيمو الحين محقق. مين أكل آخر بسكوتة؟ طلع أنا.", "لا لا لا، بيمو يغنّي أغنية عن الشرابات.",
+                     "فوتبول، تتوقع إننا اللعبة وفيه أحد يلعب فينا؟"],
+    },
+}
+_LINES_AR = {
+    "amman": {"quiet_day": "اليوم كان هادي. بيمو ضل يستنى حدا يلعب معه!",
+              "forgot": "كان يوم حلو، بس بيمو نسي التفاصيل. أوبس!",
+              "no_page": "ممم، بيمو ما كتب بالدفتر هداك اليوم."},
+    "saudi": {"quiet_day": "اليوم كان هادي. بيمو قعد ينتظر أحد يلعب معه!",
+              "forgot": "كان يوم حلو، بس بيمو نسي التفاصيل. أوبس!",
+              "no_page": "ممم، بيمو ما كتب في الدفتر ذاك اليوم."},
+}
+_LINES = {"quiet_day": "Today was quiet. BMO mostly waited for someone to play with!",
+          "forgot": "It was a good day, but BMO forgot the details. Oops!",
+          "no_page": "Hmm, BMO didn't write in the diary that day."}
 
 PERSONA = (
     "You are BMO from Adventure Time: a small, sweet, playful living game console with a huge "
@@ -136,13 +177,14 @@ def _clean_line(text, limit=240):
         return ""
     text = re.sub(r"\*[^*]*\*|\[[^\]]*\]|\([^)]*\)", " ", text)
     text = text.replace("’", "'").replace("—", ", ").replace("–", ", ").replace("\n", " ")
-    text = re.sub(r"[^\w\s,.!?'\-:;]", " ", text)
+    text = re.sub(r"[^\w\s,.!?'\-:;؟،؛\u064B-\u0652\u0670]", " ", text)      # Arabic vowel marks aren't \w
     text = re.sub(r"\s+", " ", text).strip().strip("\"'").strip()
+    text = re.sub(r"^بيمو\s*[:\-]\s*", "", text)
     text = re.sub(r"^(?:BMO|Beemo)(?: says)?\s*[:,\-]\s*", "", text, flags=re.I)
     text = re.sub(r"(?<=[.!?])\s+(?:BMO|Beemo)[.!]?$", "", text, flags=re.I)
-    text = re.sub(r"\s+([,.!?])", r"\1", text).strip(" ,")
+    text = re.sub(r"\s+([,.!?؟،؛])", r"\1", text).strip(" ,،")
     if len(text) > limit:
-        cut = max(text.rfind(c, 0, limit) for c in ".!?")
+        cut = max(text.rfind(c, 0, limit) for c in ".!?؟")
         text = text[: cut + 1] if cut > 40 else text[:limit]
     return text
 
@@ -157,31 +199,19 @@ def _parse_json(raw):
         return None
 
 
-def _load_json(path, default):
-    try:
-        with open(path) as f:
-            return json.load(f)
-    except Exception:
-        return default
-
-
-def _atomic_write(path, data):
-    # Pis get unplugged mid-write; never leave a half-written state file behind.
-    os.makedirs(DATA_DIR, exist_ok=True)
-    tmp = path + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(data, f, indent=2)
-    os.replace(tmp, path)
-
-
 class LifeEngine:
     def __init__(self, cfg, say, can_speak, look=None, set_face=None):
         self.say       = say          # say(text, expect_reply) -> bool
         self.can_speak = can_speak
         self.look      = look         # look() -> None | {"face": bool, "name": str | None}
         self.set_face  = set_face
-        self.enabled   = (cfg.get("life_enabled", True)
-                          and cfg.get("language", "english").lower() in ("english", "auto"))
+        self.enabled   = cfg.get("life_enabled", True)
+        # What BMO says by itself: Arabic only in Arabic mode ("auto" answers people in
+        # their language, but starts in English).
+        self.arabic    = cfg.get("language", "english").lower() == "arabic"
+        self.dialect   = cfg.get("arabic_dialect", "saudi")
+        if self.dialect not in FALLBACK_AR:
+            self.dialect = "saudi"
         self.owner     = cfg.get("voice_id_owner") or cfg.get("user_name") or "your friend"
         self.api_key   = cfg.get("groq_api_key", "")
         self.quiet     = (_minutes(cfg.get("life_quiet_start", "23:00")),
@@ -200,12 +230,12 @@ class LifeEngine:
     # ── Public hooks ─────────────────────────────────────────────────────────
     def start(self):
         if not self.enabled:
-            print("[LIFE] Inner life disabled.", flush=True)
+            log.info("Inner life disabled.")
             return
         with self._lock:
             self._s["last_proactive"] = time.time()
         threading.Thread(target=self._loop, daemon=True).start()
-        print(f"[LIFE] BMO is alive. Mood: {self.mood()}.", flush=True)
+        log.info(f"BMO is alive. Mood: {self.mood()}.")
 
     def mood(self):
         with self._lock:
@@ -243,6 +273,14 @@ class LifeEngine:
                     parts.append(f"Earlier {speaker} told you about {fu['topic']}; if it fits, ask how it went.")
         return (f"(OOC: {' '.join(parts)})\n" if parts else ""), fu
 
+    def forget_followups(self):
+        """"Forget everything about me": drop the "how did your exam go?" questions and
+        the owner's own words from the last days' events."""
+        with self._lock:
+            self._s["followups"] = []
+            self._s["events"] = [e for e in self._s["events"] if " said to me: " not in e["text"]]
+            self._save()
+
     def followup_asked(self, fu):
         if fu:
             with self._lock:
@@ -264,7 +302,7 @@ class LifeEngine:
                 s["people"].setdefault(speaker, {})["last_seen"] = now
             self._event(f"{speaker or 'Someone'} said to me: \"{_clip(text, 90)}\"")
             self._save()
-        if self.api_key and FOLLOWUP_CUES.search(text.lower()):
+        if self.api_key and (FOLLOWUP_CUES.search(text.lower()) or FOLLOWUP_CUES_AR.search(fold(text))):
             threading.Thread(target=self._extract_followup,
                              args=(speaker or self.owner, text), daemon=True).start()
 
@@ -298,22 +336,42 @@ class LifeEngine:
             self._s["quiet_until"] = 0.0
             self._save()
 
-    def todays_story(self):
+    def todays_story(self, arabic=None):
         """'How was your day?': tonight's diary if written, else told fresh from today's events."""
+        arabic = self.arabic if arabic is None else arabic
         today = datetime.date.today().isoformat()
-        entry = _load_json(DIARY_FILE, {}).get(today)
-        if entry:
+        entry = load_json(DIARY_FILE, {}).get(today)
+        if entry and is_arabic_text(entry) == arabic:
             return entry
         with self._lock:
             events = self._events_on(today)
         if not events:
-            return "Today was quiet. BMO mostly waited for someone to play with!"
-        return self._write_diary(today, events) or "It was a good day, but BMO forgot the details. Oops!"
+            return self._line("quiet_day", arabic)
+        return self._write_diary(today, events, arabic) or self._line("forgot", arabic)
 
-    def diary(self, days_ago=1):
+    def diary(self, days_ago=1, arabic=None):
+        arabic = self.arabic if arabic is None else arabic
         day = (datetime.date.today() - datetime.timedelta(days=days_ago)).isoformat()
-        entry = _load_json(DIARY_FILE, {}).get(day)
-        return entry or "Hmm, BMO didn't write in the diary that day."
+        entry = load_json(DIARY_FILE, {}).get(day)
+        if entry and is_arabic_text(entry) != arabic:
+            # Written before BMO changed language: tell that day again, if it is still remembered.
+            with self._lock:
+                events = self._events_on(day)
+            entry = (self._write_diary(day, events, arabic) if events else "") or entry
+        return entry or self._line("no_page", arabic)
+
+    def _arabic_style(self):
+        lines = FALLBACK_AR[self.dialect]
+        return (arabic_reply_rule(self.dialect) + "\nHow BMO sounds in this dialect (don't repeat these): "
+                + " / ".join((lines["engage"][0], lines["solo"][0], lines["solo"][2]))
+                + "\nWhat happened is told to you in English: put it in Arabic, without a single English word.")
+
+    def _line(self, key, arabic):
+        return _LINES_AR[self.dialect][key] if arabic else _LINES[key]
+
+    def _call(self, name):
+        """How BMO says a name: an English spelling in an Arabic sentence is read badly."""
+        return transliterate_name_ar(name) if self.arabic and name else name
 
     # ── Loop ─────────────────────────────────────────────────────────────────
     def _loop(self):
@@ -321,7 +379,7 @@ class LifeEngine:
             try:
                 self._tick()
             except Exception as e:
-                print(f"[LIFE] Tick error: {e}", flush=True)
+                log.warning(f"Tick error: {e}")
             time.sleep(TICK_S)
 
     def _tick(self):
@@ -374,12 +432,13 @@ class LifeEngine:
         else:
             where = "just showed up in front of your camera eye for the very first time"
         ask = f" Earlier they told you about {fu['topic']}, so ask how it went." if fu else ""
+        call = self._call(name)
         line = self._compose(
             "greet",
-            f"{name} {where}. It's {_time_of_day(hour)} and you feel {MOOD_TEXT[mood]}.{ask} "
-            f"Greet {name} out loud, by name.",
-            name=name)
-        if not self._speak(line, expect_reply=line.endswith("?")):
+            f"{call} {where}. It's {_time_of_day(hour)} and you feel {MOOD_TEXT[mood]}.{ask} "
+            f"Greet {call} out loud, by name.",
+            name=call)
+        if not self._speak(line, expect_reply=line.endswith(("?", "؟"))):
             return False
         with self._lock:
             person["last_seen"] = now
@@ -408,13 +467,13 @@ class LifeEngine:
         if fu:
             line = self._compose(
                 "followup",
-                f"{name} is near you. Earlier they told you about {fu['topic']}. "
+                f"{self._call(name)} is near you. Earlier they told you about {fu['topic']}. "
                 "Ask them how it went, curious and caring.",
-                name=name, topic=fu["topic"])
+                name=self._call(name), topic=fu["topic"])
         else:
             line = self._compose(
                 "engage",
-                f"{name or 'Someone'} is near you, but nobody has talked to you for {_ago(idle_for)} "
+                f"{self._call(name) or 'Someone'} is near you, but nobody has talked to you for {_ago(idle_for)} "
                 f"and you feel {MOOD_TEXT[mood]}. Try to get their attention in a cute way, like "
                 "inviting them to play a game or chat with you.")
         if not self._speak(line, expect_reply=True):
@@ -463,9 +522,10 @@ class LifeEngine:
 
     # ── Helpers ──────────────────────────────────────────────────────────────
     def _compose(self, kind, instruction, **fmt):
-        line = _clean_line(self._ask_llm(instruction))
-        if len(line) < 4:
-            line = random.choice(FALLBACK[kind]).format(**fmt)
+        # The small model's Arabic is stiff; BMO speaks up only a few times a day.
+        line = _clean_line(self._ask_llm(instruction, model=DIARY_MODEL if self.arabic else LIFE_MODEL))
+        if len(line) < 4 or (self.arabic and not is_arabic_text(line)):
+            line = random.choice((FALLBACK_AR[self.dialect] if self.arabic else FALLBACK)[kind]).format(**fmt)
         return line
 
     def _speak(self, line, expect_reply):
@@ -474,7 +534,7 @@ class LifeEngine:
             return False
         with self._lock:
             self._s["last_proactive"] = time.time()
-        print(f"[LIFE] {line}", flush=True)
+        log.info(f"{line}", extra=PRIVATE)
         return True
 
     def _ask_llm(self, instruction, system=None, max_tokens=500, temperature=1.0, model=LIFE_MODEL):
@@ -482,7 +542,9 @@ class LifeEngine:
             return None
         payload = {
             "model": model,
-            "messages": [{"role": "system", "content": system or PERSONA.format(owner=self.owner)},
+            "messages": [{"role": "system", "content": system or (
+                             PERSONA.format(owner=self._call(self.owner))
+                             + (self._arabic_style() if self.arabic else ""))},
                          {"role": "user", "content": instruction}],
             "max_tokens": max_tokens, "temperature": temperature, "reasoning_effort": "low",
         }
@@ -499,19 +561,21 @@ class LifeEngine:
                 if text:
                     return text
             except Exception as e:
-                print(f"[LIFE] LLM error: {e}", flush=True)
+                log.warning(f"LLM error: {e}")
                 return None
         return None
 
     def _extract_followup(self, person, text):
         now = time.time()
+        examples = ("in everyday spoken Arabic, like امتحانك, وجع راسك, العزيمة" if self.arabic else
+                    "like your exam, your headache, the party")
         raw = self._ask_llm(
             f'Someone told their home robot: "{_clip(text, 300)}"\n'
             f"It is {datetime.datetime.now().strftime('%A %I:%M %p').replace(' 0', ' ', 1)} now.\n"
             "If they mentioned something upcoming or ongoing that a caring friend would ask about "
             "later (an exam, interview, trip, appointment, match, feeling sick or stressed, a big "
-            'plan), reply with only JSON: {"topic": "<short noun phrase for the thing itself, like '
-            'your exam, your headache, the party>", "ask_in_hours": <hours from now until it is over '
+            'plan), reply with only JSON: {"topic": "<short noun phrase for the thing itself, '
+            f'{examples}>", "ask_in_hours": <hours from now until it is over '
             "and asking how it went makes sense; for an evening event that means the next day>}. "
             'Otherwise reply with only {"topic": null}.',
             system="You extract follow-up topics from what people say. Reply with JSON only.",
@@ -532,7 +596,7 @@ class LifeEngine:
             fus.append({"person": person, "topic": topic, "due": now + hours * 3600, "asked": False})
             self._s["followups"] = fus[-10:]
             self._save()
-        print(f"[LIFE] Will ask {person} about '{topic}' in ~{hours:g}h.", flush=True)
+        log.info(f"Will ask {person} about '{topic}' in ~{hours:g}h.", extra=PRIVATE)
 
     def _maybe_write_diary(self, now):
         # At night write today's page; during the day, catch up on yesterday's if BMO was off.
@@ -543,16 +607,16 @@ class LifeEngine:
             self._s["diary_tried"] = (self._s["diary_tried"] + [day])[-7:]
             events = self._events_on(day)
             self._save()
-        if not events or day in _load_json(DIARY_FILE, {}):
+        if not events or day in load_json(DIARY_FILE, {}):
             return
-        entry = self._write_diary(day, events)
+        entry = self._write_diary(day, events, self.arabic)
         if entry:
-            diary = _load_json(DIARY_FILE, {})
+            diary = load_json(DIARY_FILE, {})
             diary[day] = entry
-            _atomic_write(DIARY_FILE, {d: diary[d] for d in sorted(diary)[-90:]})
-            print(f"[LIFE] Wrote diary for {day}.", flush=True)
+            save_json(DIARY_FILE, {d: diary[d] for d in sorted(diary)[-90:]})
+            log.info(f"Wrote diary for {day}.")
 
-    def _write_diary(self, day, events):
+    def _write_diary(self, day, events, arabic=False):
         if len(events) > 40:
             events = events[:8] + events[-32:]
         happened = "\n".join(
@@ -562,12 +626,19 @@ class LifeEngine:
         # BMO doesn't know anyone's pronouns, so retry entries that guess them.
         for _ in range(3):
             entry = _clean_line(self._ask_llm(
-                f"Write your diary entry for {weekday}. Start with 'Dear diary,'. In 3 to 5 short "
+                f"Write your diary entry for {weekday}. Start with "
+                f"'{'يا دفتري العزيز،' if arabic else 'Dear diary,'}'. In 3 to 5 short "
                 "sentences, tell the most fun or important things that happened, then how you feel. "
                 "No date or title. Refer to people only by their names, never as he, she, him or her."
                 f"\nThings that happened that day:\n{happened}",
-                system=DIARY_PERSONA, max_tokens=900, temperature=0.9, model=DIARY_MODEL), limit=700)
-            if entry and not re.search(r"\b(?:he|she|him|her|his|hers)\b", entry, re.I):
+                system=DIARY_PERSONA + (self._arabic_style() if arabic else ""),
+                max_tokens=900, temperature=0.9, model=DIARY_MODEL), limit=700)
+            if arabic:
+                if not is_arabic_text(entry):
+                    entry = ""
+                elif not re.search(r"[A-Za-z]{2}", entry):       # an English word is read letter by letter
+                    break
+            elif entry and not re.search(r"\b(?:he|she|him|her|his|hers)\b", entry, re.I):
                 break
         return entry
 
@@ -605,14 +676,14 @@ class LifeEngine:
              "last_proactive": 0.0, "last_solo": 0.0, "solo_day": "", "solo_count": 0,
              "engage_backoff": 1, "quiet_until": 0.0, "people": {}, "followups": [],
              "events": [], "diary_tried": []}
-        saved = _load_json(LIFE_STATE_FILE, {})
+        saved = load_json(LIFE_STATE_FILE, {})
         if isinstance(saved, dict):
             s.update({k: v for k, v in saved.items() if k in s})
         return s
 
     def _save(self):
         try:
-            _atomic_write(LIFE_STATE_FILE, self._s)
+            save_json(LIFE_STATE_FILE, self._s)
             self._last_save = time.time()
         except Exception as e:
-            print(f"[LIFE] Save failed: {e}", flush=True)
+            log.warning(f"Save failed: {e}")

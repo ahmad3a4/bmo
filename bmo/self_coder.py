@@ -6,6 +6,10 @@ import importlib
 import glob
 from bmo.brain import GroqAI
 from bmo.paths import DYNAMIC_SKILLS_DIR as DYNAMIC_DIR
+from bmo.log import PRIVATE, get_log
+
+log = get_log("SELF-CODER")
+
 
 class SelfCoder:
     def __init__(self, api_key):
@@ -30,9 +34,9 @@ class SelfCoder:
                 importlib.reload(mod) # In case it was dynamically updated
                 if hasattr(mod, "INTENT_REGEX") and hasattr(mod, "execute"):
                     self.loaded_skills.append(mod)
-                    print(f"[SELF-CODER] Loaded dynamic skill: {module_name}", flush=True)
+                    log.info(f"Loaded dynamic skill: {module_name}")
             except Exception as e:
-                print(f"[SELF-CODER] Failed to load {module_name}: {e}", flush=True)
+                log.warning(f"Failed to load {module_name}: {e}")
 
     def match_dynamic_intent(self, text_lower):
         """Iterate through loaded dynamic skills to find a match."""
@@ -61,7 +65,7 @@ def execute(action_data, text_spoken):
     result = random.choice(["heads", "tails"])
     return f"I flipped a coin and it landed on {result}!"
 """
-        print(f"[SELF-CODER] Generating code for: {prompt}", flush=True)
+        log.info(f"Generating code for: {prompt}", extra=PRIVATE)
         # A one-off request with room for real code (chat replies are capped).
         code = self.groq.complete([{"role": "system", "content": sys_prompt},
                                    {"role": "user", "content": prompt}], max_tokens=4096)
@@ -86,12 +90,12 @@ def execute(action_data, text_spoken):
 
         # SANDBOX VERIFICATION
         try:
-            print("[SELF-CODER] Verifying syntax in sandbox...", flush=True)
+            log.info("Verifying syntax in sandbox...")
             # Run py_compile to catch SyntaxErrors and IndentationErrors
             subprocess.run(["python3", "-m", "py_compile", temp_path], check=True, capture_output=True)
         except subprocess.CalledProcessError as e:
             err = e.stderr.decode()
-            print(f"[SELF-CODER] Sandbox test failed:\n{err}", flush=True)
+            log.error(f"Sandbox test failed:\n{err}")
             return "The code I wrote had a syntax error. I destroyed it before it could hurt me."
 
         # Passed verification! Commit to brain.
@@ -99,6 +103,6 @@ def execute(action_data, text_spoken):
         final_path = os.path.join(DYNAMIC_DIR, f"{skill_name}.py")
         os.rename(temp_path, final_path)
 
-        print(f"[SELF-CODER] Successfully verified and saved {skill_name}.py", flush=True)
+        log.info(f"Successfully verified and saved {skill_name}.py")
         self.load_all_skills()
         return "I have successfully written, tested, and integrated my new skill!"

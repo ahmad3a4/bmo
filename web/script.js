@@ -48,6 +48,7 @@ async function pollStatus() {
         const response = await fetch('/api/status');
         if (response.ok) {
             const data = await response.json();
+            spotifyPlaying = data.spotify_playing;
             updateUIState(data.state, data.spotify_playing);
         }
     } catch (e) {
@@ -55,6 +56,8 @@ async function pollStatus() {
         console.error("Failed to fetch status:", e);
     }
 }
+
+let spotifyPlaying = false;   // for the PLAY/PAUSE button
 
 function updateUIState(state, spotify) {
     const dot = document.getElementById('status-dot');

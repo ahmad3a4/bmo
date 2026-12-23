@@ -17,6 +17,9 @@ import threading
 import time
 
 from bmo.paths import DATA_DIR
+from bmo.log import PRIVATE, get_log
+
+log = get_log("REMOTE")
 
 MAX_TEXT = 200
 MAX_NAME = 20
@@ -31,22 +34,38 @@ EMOTIONS = {
     "surprised": ("confused", "Whoa! I did not expect that!", "واو! ما توقعتها أبداً!"),
 }
 
-# Typed text is spoken out loud at work: refuse these. Letters are folded first
-# (أ→ا, ة→ه) and spaces dropped inside words, so "ك س" or "f.u.c.k" don't slip by.
-_BLOCK = re.compile(
-    r"كس|كسم|شرموط|منيك|نيك|عرص|زب|طيز|قحب|يلعن|خول|منيوك|متناك|ابن\s*الكلب|"
-    r"fuck|shit|bitch|cunt|dick|pussy|asshole|whore|slut|nigg|fag|porn|sex",
-    re.I)
+# Typed text is spoken out loud at work: refuse these. Whole words only, with the
+# endings and prefixes people add, so "push it", كسر or ميكانيكي are fine.
+_RUDE_WORD = re.compile(
+    # English
+    r"(?:mother|bull|dumb|dip)?(?:fuck|shit)\w*|bitch\w*|cunts?|dick(?:s|heads?)?|puss(?:y|ies)|"
+    r"assholes?|whores?|sluts?|slutty|nigg\w*|fag(?:s|gots?)?|porn\w*|sex(?:y|ual)?|"
+    # Arabic, after _fold(): (و/يا/ال…) + the word + (ك/ه/ها/امك/اختك…)
+    r"(?:و|يا|ال)*كس(?:ي|ك|ه|ها|م|مك|مه|مها|ام|امك|امه|امها|اخت|اختك|اخته|اختها)?|"
+    r"(?:و|يا|ال)*(?:[ايتنب])?نيك(?:ك|ه|ها|هم|وا|ني)?|(?:و|يا|ال)*منيك(?:ه|ين|ات)?|"
+    r"(?:و|يا|ال)*م?عرص(?:ه|ات|ين)?|(?:و|يا|ال|ب|ل)*زب(?:ي|ك|ه|ها|ر)?|"
+    r"(?:و|يا|ال|ب|ل|ع)*طيز(?:ي|ك|ه|ها|ين)?|(?:و|يا|ال)*خول(?:ات)?|"
+    r"\w*(?:شرموط|شراميط|قحب|منيوك|متناك)\w*|(?:و|الله)*يلعن(?:ك|ه|ها|كم|هم)?")
+_RUDE_PHRASE = re.compile(r"ابن\s*الكلب")
+# Long enough to be safe to look for across spaces too ("fu ck").
+_RUDE_ANYWHERE = re.compile(r"fuck|شرموط")
 
 
 def _fold(text):
-    t = (text or "").lower()
-    t = re.sub(r"[\u064B-\u0652\u0640]", "", t).translate(str.maketrans("أإآىة", "ااايه"))
-    return re.sub(r"[\s.\-_*]+", "", t)
+    """One spelling for each word: no vowel marks, أ→ا, ة→ه, "fuuuck"→"fuck"."""
+    t = re.sub(r"[\u064B-\u0652\u0640]", "", (text or "").lower()).translate(str.maketrans("أإآىة", "ااايه"))
+    return re.sub(r"(.)\1{2,}", r"\1", t)
 
 
 def is_rude(text):
-    return bool(_BLOCK.search(_fold(text)) or _BLOCK.search(text or ""))
+    t = _fold(text)
+    if _RUDE_PHRASE.search(t) or _RUDE_ANYWHERE.search(re.sub(r"[\W_]+", "", t)):
+        return True
+    words = re.findall(r"[^\W_]+", t)
+    spelled = "".join(w if len(w) == 1 else " " for w in words)      # "ك س", "s h i t": letter by letter
+    words += [re.sub(r"[\W_]+", "", w) for w in t.split()]           # "f.u.c.k", "bull-shit"
+    return (any(_RUDE_WORD.fullmatch(w) for w in words)
+            or any(len(run) > 1 and _RUDE_WORD.search(run) for run in spelled.split()))
 
 
 def is_arabic(text):
@@ -125,7 +144,7 @@ class PhoneRemote:
             self.feed.append(entry)
             self._queue.append(entry)
         self._wake.set()
-        print(f"[REMOTE] {name or '?'} ({ip}) {kind}: {text}", flush=True)
+        log.info(f"{name or '?'} ({ip}) {kind}: {text}", extra=PRIVATE)
         return True, self._say("sent", lang)
 
     def items(self, since=0):
@@ -148,7 +167,7 @@ class PhoneRemote:
                     entry["reply"] = self._handle(entry)
                 except Exception as e:
                     entry["reply"] = f"(BMO tripped: {type(e).__name__})"
-                    print(f"[REMOTE] Failed: {e}", flush=True)
+                    log.warning(f"Failed: {e}")
                 entry["status"] = "done"
 
     def _wait_for_quiet(self, limit=60):
@@ -228,11 +247,12 @@ class PhoneRemote:
                              expressive=a._fish_arabic) + (
             "\n(OOC: This came from a phone in the room, typed by a guest, not the owner, "
             "so keep it friendly and clean: no swearing, nothing rude. Keep it short.)")
-        messages = [{"role": "system", "content": a.ai.memory.build_system_prompt()},
+        # Guests get the persona only: nothing about the owner, no journal, no past chat.
+        messages = [{"role": "system", "content": a.ai.memory.build_system_prompt(guest=True)},
                     {"role": "user", "content": prompt}]
         reply = a.ai.groq.complete(messages, temperature=0.8) if a.ai.groq else None
         if not reply and a.ai.ollama:
-            reply = a.ai.ollama.ask(prompt)
+            reply = a.ai.ollama.complete(messages)
         return reply or ("آسف، مخي مش شغال هلأ." if arabic else "Sorry, my brain is offline right now.")
 
     # ── The QR code on BMO's screen ─────────────────────────────────────

@@ -10,11 +10,13 @@ Requires `resemblyzer` (pip install resemblyzer). If it's not installed,
 this module degrades to a no-op — identify() always returns None — instead
 of crashing the rest of BMO.
 """
-import os
-import json
 import numpy as np
 
-from bmo.paths import DATA_DIR, VOICEPRINTS_FILE as VOICEPRINT_FILE
+from bmo.paths import VOICEPRINTS_FILE as VOICEPRINT_FILE
+from bmo.storage import load_json, save_json
+from bmo.log import PRIVATE, get_log
+
+log = get_log("VOICEID")
 
 try:
     from resemblyzer import VoiceEncoder, preprocess_wav
@@ -24,17 +26,11 @@ except ImportError:
 
 
 def _load():
-    try:
-        with open(VOICEPRINT_FILE) as f:
-            return json.load(f)
-    except Exception:
-        return {}
+    return load_json(VOICEPRINT_FILE, {})
 
 
 def _save(data):
-    os.makedirs(DATA_DIR, exist_ok=True)
-    with open(VOICEPRINT_FILE, "w") as f:
-        json.dump(data, f, indent=2)
+    save_json(VOICEPRINT_FILE, data)
 
 
 def _cosine(a, b):
@@ -46,6 +42,23 @@ def _cosine(a, b):
     return float(np.dot(a, b) / denom)
 
 
+# Below this, other people pass as the owner: strangers' voices scored up to 0.58
+# against the owner's (bmo/tools/voice_check.py measures it for your voice).
+SAFE_THRESHOLD = 0.60
+
+
+def suggest_threshold(owner, others=()):
+    """(threshold, is it safe?) from how high the owner's and other people's
+    recordings scored against the owner's voice. Keeping others out comes first."""
+    lowest = min(owner)
+    if not others:
+        return round(max(SAFE_THRESHOLD, min(0.65, lowest)), 2), lowest >= SAFE_THRESHOLD
+    highest = max(others)
+    if lowest - highest >= 0.04:
+        return round((lowest + highest) / 2, 2), True
+    return round(highest + 0.02, 2), False
+
+
 class VoiceIDManager:
     def __init__(self, enabled=True, threshold=0.75):
         self.enabled   = enabled and HAS_RESEMBLYZER
@@ -54,15 +67,18 @@ class VoiceIDManager:
         self._profiles = _load()  # {name: {"embedding": [...], "samples": n}}
 
         if enabled and not HAS_RESEMBLYZER:
-            print("[VOICEID] resemblyzer not installed — speaker recognition disabled. "
-                  "Install with: pip install resemblyzer", flush=True)
+            log.warning("resemblyzer not installed — speaker recognition disabled. "
+                        "Install with: pip install resemblyzer")
         elif self.enabled:
             try:
                 self._encoder = VoiceEncoder()
-                print(f"[VOICEID] Ready. {len(self._profiles)} enrolled voice(s): "
-                      f"{', '.join(self._profiles) or '(none)'}", flush=True)
+                log.info(f"Ready. {len(self._profiles)} enrolled voice(s): "
+                         f"{', '.join(self._profiles) or '(none)'}", extra=PRIVATE)
+                if self._profiles and threshold < SAFE_THRESHOLD:
+                    log.warning(f"voice_id_threshold is {threshold}: other people can pass as you. "
+                                f"Measure a safe value with: python bmo/tools/voice_check.py")
             except Exception as e:
-                print(f"[VOICEID] Failed to load encoder: {e}", flush=True)
+                log.warning(f"Failed to load encoder: {e}")
                 self.enabled = False
 
     def _embed(self, wav_path):
@@ -78,7 +94,7 @@ class VoiceIDManager:
         try:
             emb = self._embed(wav_path)
         except Exception as e:
-            print(f"[VOICEID] Enroll error: {e}", flush=True)
+            log.warning(f"Enroll error: {e}")
             return "Couldn't process that recording, sorry."
         if emb is None:
             return "That was too short or quiet for me to learn your voice — try again with a full sentence."
@@ -95,6 +111,11 @@ class VoiceIDManager:
         self._profiles[name] = {"embedding": emb.tolist(), "samples": 1}
         _save(self._profiles)
         return f"Nice to meet you, {name}! I'll remember your voice."
+
+    def scores(self, wav_path):
+        """{name: how much this recording sounds like them}, {} if there's no voice in it."""
+        emb = self._embed(wav_path)
+        return {} if emb is None else {n: _cosine(emb, p["embedding"]) for n, p in self._profiles.items()}
 
     def identify(self, wav_path):
         """Returns the best-matching enrolled name, or None if unknown/disabled."""
@@ -114,8 +135,8 @@ class VoiceIDManager:
                 best_name, best_score = name, score
 
         matched = best_name if (best_name and best_score >= self.threshold) else None
-        print(f"[VOICEID] Best match: {best_name} score={best_score:.2f} "
-              f"(threshold {self.threshold}) → {'MATCH' if matched else 'no match'}", flush=True)
+        log.info(f"Best match: {best_name} score={best_score:.2f} "
+                 f"(threshold {self.threshold}) → {'MATCH' if matched else 'no match'}", extra=PRIVATE)
         return matched
 
     def forget(self, name):

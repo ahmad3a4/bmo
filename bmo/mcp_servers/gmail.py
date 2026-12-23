@@ -9,6 +9,7 @@ itself from "mcp_servers" in config.json:
 """
 import base64
 import html
+import json
 import os
 import re
 import sys
@@ -20,6 +21,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 import requests                                                  # noqa: E402
 from mcp.server.mcpserver import MCPServer                       # noqa: E402
 from bmo.paths import GMAIL_TOKEN                                # noqa: E402
+from bmo.storage import save_json                                # noqa: E402
 
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 API = "https://gmail.googleapis.com/gmail/v1/users/me"
@@ -42,8 +44,7 @@ def _session():
         _creds = Credentials.from_authorized_user_file(GMAIL_TOKEN, SCOPES)
     if not _creds.valid:
         _creds.refresh(Request())
-        with open(GMAIL_TOKEN, "w") as f:
-            f.write(_creds.to_json())
+        save_json(GMAIL_TOKEN, json.loads(_creds.to_json()), private=True)
     s = requests.Session()
     s.headers["Authorization"] = f"Bearer {_creds.token}"
     return s

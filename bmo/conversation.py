@@ -15,6 +15,9 @@ import time
 import numpy as np
 
 from bmo.vad import Endpointer, FRAME_S, HAS_VAD
+from bmo.log import get_log
+
+log = get_log("CONVO")
 
 # What the agent says; Arabic comes from arabic_speech.arabic_result().
 ON = "Conversation mode is on: just talk to me, no need to say hey BMO. Say stop conversation mode when you're done."
@@ -49,14 +52,14 @@ class ConversationMode:
         if self.on:
             return ALREADY_ON
         self.on = True
-        print("[CONVO] Conversation mode on: listening without the wake word.", flush=True)
+        log.info("Conversation mode on: listening without the wake word.")
         return ON
 
     def turn_off(self, timed_out=False):
         if not self.on:
             return ALREADY_OFF
         self.on = False
-        print("[CONVO] Conversation mode off" + (" (nobody talked to BMO)." if timed_out else "."), flush=True)
+        log.info("Conversation mode off" + (" (nobody talked to BMO)." if timed_out else "."))
         return TIMED_OUT if timed_out else OFF
 
     def touch(self):
@@ -96,7 +99,7 @@ def for_bmo(text, since_spoke, last_said, ask):
     try:
         reply = ask([{"role": "user", "content": prompt}])
     except Exception as e:
-        print(f"[CONVO] Check failed: {e}", flush=True)
+        log.warning(f"Check failed: {e}")
     m = re.search(r"\b(yes|no)\b|\b(نعم|أيوه|ايوه)\b|\b(لا)\b", (reply or "").lower())
     if not m:
         # No answer: a reply right after BMO spoke is likely for it, anything else isn't.

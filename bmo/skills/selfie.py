@@ -14,6 +14,9 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 from bmo.camera import CameraBusy, exclusive, has_camera
 from bmo.paths import CACHE_DIR, SELFIES_DIR
+from bmo.log import get_log
+
+log = get_log("SELFIE")
 
 # 1296x972 is the OV5647's full-field-of-view mode; MJPEG frames double as the photo,
 # so the shot is exactly the frame on screen when the countdown hits zero.
@@ -103,7 +106,7 @@ class SelfieSkill:
         if not all(os.path.exists(p) for p in clips.values()):
             clips = voice.render_clips(lines, out_dir)
         if len(clips) != len(lines):
-            print("[SELFIE] Couldn't pre-render the countdown; will use normal speech.", flush=True)
+            log.warning("Couldn't pre-render the countdown; will use normal speech.")
             return
         shutter = os.path.join(out_dir, "shutter.wav")
         if not os.path.exists(shutter) and shutil.which("sox"):
@@ -113,7 +116,7 @@ class SelfieSkill:
         self._shutter = shutter if os.path.exists(shutter) else None
         self._play = voice.play_file
         self._clips = clips
-        print("[SELFIE] Countdown voice ready.", flush=True)
+        log.info("Countdown voice ready.")
 
     def take(self):
         if not has_camera():
@@ -152,7 +155,7 @@ class SelfieSkill:
             if clips and self._shutter:
                 self._play(self._shutter)
         except Exception as e:
-            print(f"[SELFIE] Error: {e}", flush=True)
+            log.warning(f"Error: {e}")
             if media:
                 media.clear()
             return "Oops, my camera hiccuped. Try again?"
@@ -163,7 +166,7 @@ class SelfieSkill:
         os.makedirs(SELFIES_DIR, exist_ok=True)
         with open(path, "wb") as f:
             f.write(shot)
-        print(f"[SELFIE] Saved {path}", flush=True)
+        log.info(f"Saved {path}")
 
         if media:
             self._show(media, Image.new("RGB", PREVIEW_SIZE, "white"))  # shutter flash

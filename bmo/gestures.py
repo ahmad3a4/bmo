@@ -24,6 +24,9 @@ import urllib.request
 
 from bmo import camera
 from bmo.paths import DATA_DIR
+from bmo.log import get_log
+
+log = get_log("GESTURE")
 
 MODEL_URL = ("https://storage.googleapis.com/mediapipe-models/gesture_recognizer/"
              "gesture_recognizer/float16/latest/gesture_recognizer.task")
@@ -104,7 +107,7 @@ def ensure_model(path=MODEL_PATH):
     if os.path.exists(path) and os.path.getsize(path) > 1_000_000:
         return path
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    print("[GESTURE] Downloading the gesture model (8 MB)...", flush=True)
+    log.info("Downloading the gesture model (8 MB)...")
     tmp = path + ".part"
     urllib.request.urlretrieve(MODEL_URL, tmp)
     os.replace(tmp, path)
@@ -140,9 +143,9 @@ class GestureWatcher:
         try:
             recognizer = self._recognizer()
         except Exception as e:
-            print(f"[GESTURE] Off: {type(e).__name__}: {e}", flush=True)
+            log.warning(f"Off: {type(e).__name__}: {e}")
             return
-        print("[GESTURE] Watching for hand signs.", flush=True)
+        log.info("Watching for hand signs.")
         while self.running:
             if camera.wanted() or not self.should_look():
                 time.sleep(0.5)
@@ -154,7 +157,7 @@ class GestureWatcher:
                 time.sleep(1)
                 continue
             except Exception as e:
-                print(f"[GESTURE] Camera trouble: {e}", flush=True)
+                log.warning(f"Camera trouble: {e}")
                 time.sleep(10)
             time.sleep(3)    # someone else wanted the camera: let them have it
 
@@ -229,6 +232,6 @@ class GestureWatcher:
                 sign, score = top.category_name, top.score
         gesture = self.detector.feed(now, sign, score, x, size)
         if gesture:
-            print(f"[GESTURE] {gesture}", flush=True)
+            log.info(f"{gesture}")
             # Its own thread: a selfie needs the camera this thread is holding.
             threading.Thread(target=self.on_gesture, args=(gesture,), daemon=True).start()

@@ -184,14 +184,33 @@ def get_bored_activity():
 
 
 # ─── Calculator ──────────────────────────────────────────────────────────────
+_CALC_MAX_BITS = 4096   # about 1,200 digits: bigger answers can take the Pi minutes, or forever
+
+
+def _calc_pow(a, b):
+    if isinstance(a, int) and isinstance(b, int) and abs(a) > 1 and b * a.bit_length() > _CALC_MAX_BITS:
+        raise ValueError("that number is too big for me")
+    return a ** b
+
+
+def _calc_small(fn):
+    """factorial(10**9) and friends: only for numbers that finish right away."""
+    def run(*args):
+        if any(abs(a) > 1000 for a in args):
+            raise ValueError("that number is too big for me")
+        return fn(*args)
+    return run
+
+
 _CALC_BINOPS = {
     ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
     ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv,
-    ast.Mod: operator.mod, ast.Pow: operator.pow,
+    ast.Mod: operator.mod, ast.Pow: _calc_pow,
 }
 _CALC_UNARYOPS = {ast.UAdd: operator.pos, ast.USub: operator.neg}
 _CALC_FUNCS = {k: getattr(math, k) for k in dir(math) if not k.startswith("_")}
 _CALC_FUNCS.update({"abs": abs, "round": round, "int": int, "float": float})
+_CALC_FUNCS.update({k: _calc_small(getattr(math, k)) for k in ("factorial", "comb", "perm")})
 _CALC_NAMES = {"pi": math.pi, "e": math.e, "tau": math.tau}
 
 

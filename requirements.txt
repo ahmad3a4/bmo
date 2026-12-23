@@ -1,87 +1,66 @@
-# ARIA Python Dependencies
-# Install with: pip install -r requirements.txt
+# BMO's Python packages. `bash setup.sh` installs them; by hand:
 #
-# NOTE: openwakeword is NOT listed here — install it manually:
-#   pip install onnxruntime
-#   pip install openwakeword --no-deps
-#   pip install requests tqdm
-# This avoids the tflite-runtime Python 3.13 incompatibility on Pi 5.
+#   python3 -m venv myenv
+#   myenv/bin/pip install -r requirements.txt -c constraints.txt
+#   myenv/bin/pip install --no-deps -r requirements-nodeps.txt
+#
+# constraints.txt holds the exact versions BMO was tested with.
 
-# Speech-to-text
-openai-whisper>=20231117
+# PyTorch without NVIDIA: the ordinary build pulls in over 3 GB of files for graphics
+# cards that a Raspberry Pi can't use. pip prefers this one ("2.11.0+cpu").
+--extra-index-url https://download.pytorch.org/whl/cpu
 
-# Wake word ONNX backend (replaces tflite-runtime)
-onnxruntime>=1.17.0
-
-# LLM
-ollama>=0.2.0
-
-# Audio
+# ── Hearing ──────────────────────────────────────────────────────────────────
 sounddevice>=0.4.6
 numpy>=1.24.0
 scipy>=1.10.0
+# Exactly this one: later versions renamed the setting that loads "hey bmo".
+openwakeword==0.4.0
+onnxruntime>=1.17.0
+# When you start and stop talking. webrtcvad needs pkg_resources, which setuptools 82 drops.
+webrtcvad>=2.0.10
+setuptools<82
+# Speech-to-text on the Pi, for when Groq rests
+faster-whisper>=1.0
 
-# Text-to-speech (run in-process so BMO knows exactly when a line ends)
+# ── Thinking and talking ─────────────────────────────────────────────────────
+requests>=2.31.0
+ollama>=0.2.0
+mcp>=2.0
 piper-tts>=1.4.0
 
-# Speech endpointing (when you start / stop talking)
-webrtcvad>=2.0.10
+# ── People: voice ID, face ID ────────────────────────────────────────────────
+torch>=2.5
+resemblyzer>=0.1.1
+# Headless, with contrib for cv2.face's recognizer
+opencv-contrib-python-headless>=4.10.0
 
-# Skills
-requests>=2.31.0
+# ── Screen ───────────────────────────────────────────────────────────────────
+Pillow>=13
+psutil>=5.9.0
+arabic-reshaper>=3.0
+python-bidi>=0.4
+qrcode>=7.4
+
+# ── Skills ───────────────────────────────────────────────────────────────────
 ddgs>=9.0
-mcp>=2.0
+feedparser>=6.0.10
+spotipy>=2.23.0
 google-auth-oauthlib>=1.2
 zeroconf>=0.130
 pychromecast>=14.0
 python-kasa>=0.10
-faster-whisper>=1.0
-feedparser>=6.0.10
-psutil>=5.9.0
 
-# Spotify
-spotipy>=2.23.0
+# ── Instagram ────────────────────────────────────────────────────────────────
+# Playwright drives the Pi's own Chromium (apt: chromium), so no browser download.
+playwright>=1.45
+instagrapi>=3.2
 
-# Optionally for GPIO LEDs (Pi only)
-# gpiozero>=2.0
-
-# ── BMO Extended Features ───────────────────────────────────────────────────
-
-# Groq API (sub-1s cloud LLM)
-groq>=0.9.0
-
-# Instagram posting
-# pip install instagrapi pillow
-instagrapi>=2.0.0
-Pillow>=10.0.0
-
-# TV Control — Wake-on-LAN (optional, used alongside CEC/Roku/SmartThings)
-# pip install wakeonlan
-# wakeonlan>=3.0.0
-
-# Meme fetching — already covered by requests (no extra dep)
-
-# Web App / API
-Flask>=3.0.0
-
-# Speaker recognition (voice ID) — reuses the torch install already pulled
-# in by openai-whisper, so this is a light add on top.
-resemblyzer>=0.1.1
-
-# Face recognition (face ID) — headless + contrib for cv2.face's LBPH
-# recognizer; prebuilt aarch64 wheel, no dlib/face_recognition compile needed.
-opencv-contrib-python-headless>=4.10.0
-
-# Arabic on BMO's screen (joined letters, right-to-left order)
-arabic-reshaper>=3.0
-python-bidi>=0.4
-
-# Phone remote: the QR code on BMO's screen
-qrcode>=7.4
-
-# Gesture control: mediapipe itself goes in with --no-deps (see setup.sh), because it
-# asks for the desktop OpenCV, which clashes with the headless one above. These are
-# the rest of what it needs.
-absl-py>=2.0
-flatbuffers>=24.0
+# ── Gestures: what mediapipe needs (it is in requirements-nodeps.txt) ────────
+absl-py>=2.3
+# Below 100: a mistaken old release numbered 20181003… counts as the newest.
+flatbuffers>=25.9,<100
 matplotlib>=3.8
+
+# Optional, for hardware most BMOs don't have: gpiozero (status LEDs),
+# samsungtvws (Samsung TVs), wakeonlan (waking a TV).
