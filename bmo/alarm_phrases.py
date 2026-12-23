@@ -1,6 +1,6 @@
 """
 Alarms, reminders and timers from plain speech, without the brain: quick, and they still
-work while it rests. Mostly spoken Arabic, plus the short English ones.
+work while it rests. Spoken Arabic is here, English in alarm_phrases_en.py.
 
     "صحيني بكرا الساعة سبعة ونص"        one-time alarm, tomorrow 07:30
     "ذكرني أشرب مي بعد نص ساعة"          reminder in 30 minutes
@@ -12,6 +12,9 @@ word: a half-understood alarm is worse than letting the brain work it out.
 """
 import datetime
 import re
+
+from bmo import alarm_phrases_en
+from bmo.alarm_phrases_en import hours24
 
 _HARAKAT = re.compile(r"[\u064B-\u0652\u0640]")
 _SPELL = str.maketrans("أإآٱىةؤئ٠١٢٣٤٥٦٧٨٩", "اااايهوي0123456789")
@@ -42,8 +45,6 @@ for _n, _words in {
     for _w in _words.split():
         _NUM[_w] = _n
 _HOUR_NAMES = dict(zip("الواحده الثانيه الثالثه الرابعه الخامسه السادسه السابعه الثامنه التاسعه العاشره".split(), range(1, 11)))
-_EN_NUM = {w: n for n, w in enumerate("one two three four five six seven eight nine ten".split(), 1)}
-_EN_NUM.update({"a": 1, "an": 1, "fifteen": 15, "twenty": 20, "thirty": 30})
 
 
 def _number(tok, i):
@@ -173,26 +174,6 @@ def _clock(tok, i, bare):
     return ((h, mins), i) if 0 <= h <= 24 and 0 <= mins < 60 else None
 
 
-def _hours24(clock, part, wake):
-    """The 24-hour times this can mean: one, or two when morning or evening wasn't said."""
-    h, m = clock
-    if h > 12 or h == 0:
-        return [f"{h % 24:02d}:{m:02d}"]
-    if part == "am":
-        out = [h % 12]
-    elif part == "noon":
-        out = [h if h in (10, 11, 12) else h + 12]
-    elif part == "pm":
-        out = [h % 12 + 12]
-    elif part == "night":
-        out = [0 if h == 12 else h if h <= 4 else h + 12]
-    elif wake and 4 <= h <= 11:
-        out = [h]                                                      # "wake me at 7" is the morning
-    else:
-        out = [h % 12, h % 12 + 12]
-    return [f"{x:02d}:{m:02d}" for x in out]
-
-
 _TOMORROW = {"بكرا", "بكره", "باكر", "غدا", "لبكرا", "لبكره"}
 _WEEKDAYS = {}
 for _d, _words in {"monday": "الاثنين الاتنين التنين الاثنين", "tuesday": "الثلاثاء الثلاثا التلاتا التلاتاء",
@@ -287,7 +268,7 @@ def _alarm(orig, tok, wake, rang):
         if rang and wake:
             return {"action": "alarm_snooze", "minutes": max(1, round(w["in"] / 60))}
         return {"action": "alarm_set", "in_seconds": w["in"], "label": label or "alarm"}
-    act = {"action": "alarm_set", "label": label or "alarm", "times": _hours24(w["clock"], w["part"], wake)}
+    act = {"action": "alarm_set", "label": label or "alarm", "times": hours24(w["clock"], w["part"], wake)}
     if w["daily"]:
         act["repeat"] = "daily"
     if w["day"]:
@@ -308,10 +289,10 @@ def _reminder(orig, tok):
         if not text:
             return None
         if w["daily"] and w["clock"]:
-            return {"action": "alarm_set", "label": text, "repeat": "daily", "times": _hours24(w["clock"], w["part"], False)}
+            return {"action": "alarm_set", "label": text, "repeat": "daily", "times": hours24(w["clock"], w["part"], False)}
         if w["in"]:
             return {"action": "reminder_add", "text": text, "minutes": max(1, round(w["in"] / 60))}
-        act = {"action": "reminder_add", "text": text, "times": _hours24(w["clock"], w["part"], False)}
+        act = {"action": "reminder_add", "text": text, "times": hours24(w["clock"], w["part"], False)}
         if w["day"]:
             act["day"] = w["day"]
         return act
@@ -381,7 +362,7 @@ def _arabic(orig, tok, rang):
         if rest and what == "alarm_cancel":
             w, i = _when(rest, 0, bare=True)
             if w and w["clock"] and i == len(rest):
-                act["times"] = _hours24(w["clock"], w["part"], False)
+                act["times"] = hours24(w["clock"], w["part"], False)
                 return act
         if rest:
             act["label"] = _label(orig[-len(rest):])
@@ -404,45 +385,13 @@ def _arabic(orig, tok, rang):
     return None
 
 
-_EN_POLITE = re.compile(r"^(?:(?:hey|ok|okay)\s+)?(?:bmo\s+)?(?:please\s+)?|\s+(?:please|bmo)$")
-
-
-def _english(s, rang):
-    s = _EN_POLITE.sub("", s)
-    m = re.fullmatch(r"(?:hit\s+)?snooze(?:\s+(?:it|the\s+alarm))?(?:\s+for)?(?:\s+(\w+)\s+(?:more\s+)?min(?:ute)?s?)?", s) or \
-        (re.fullmatch(r"(?:just\s+|give\s+me\s+)?(\w+)\s+more\s+min(?:ute)?s?", s) if rang else None)
-    if m:
-        n = m.group(1)
-        n = int(n) if n and n.isdigit() else _EN_NUM.get(n) if n else None
-        if n or not m.group(1):
-            return {"action": "alarm_snooze", "minutes": n}
-    if rang and re.fullmatch(r"(?:stop|turn\s+off|shut\s+off)\s+(?:the|my)\s+alarm|(?:okay\s+)?i\s?m\s+(?:up|awake)|i\s+am\s+(?:up|awake)", s):
-        return {"action": "alarm_stop"}
-    if re.fullmatch(r"how\s+(?:much\s+time|long)\s+(?:is\s+)?left(?:\s+on\s+(?:the|my)\s+timers?)?|"
-                    r"(?:list\s+|what\s+are\s+)?(?:the\s+|my\s+)?timers", s):
-        return {"action": "timer_list"}
-    m = re.fullmatch(r"(?:cancel|stop|delete|remove)\s+(all\s+)?(?:the\s+|my\s+)?(.*?)\s*(timer|alarm|reminder)(s?)", s)
-    if m:
-        what = {"timer": "timer_cancel", "alarm": "alarm_cancel", "reminder": "reminder_cancel"}[m.group(3)]
-        t = re.fullmatch(r"(\d{1,2})(?::(\d{2}))?(?:\s*([ap])\s?m)?(?:\s+oclock)?", m.group(2))
-        if t and what == "alarm_cancel" and int(t.group(1)) < 24 and int(t.group(2) or 0) < 60:   # "the 7 am alarm"
-            part = {"a": "am", "p": "pm"}.get(t.group(3))
-            return {"action": what, "label": "", "times": _hours24((int(t.group(1)), int(t.group(2) or 0)), part, False)}
-        return {"action": what, "label": "all" if m.group(1) or (m.group(4) and not m.group(2)) else m.group(2)}
-    if "list alarm" in s or "my alarms" in s:
-        return {"action": "alarm_list"}
-    if "list reminder" in s or "my reminders" in s:
-        return {"action": "reminder_list"}
-    return None
-
-
 def parse(text, rang=False):
     """An action for the router, or None. `rang`: an alarm went off a moment ago."""
     whole = clean(text)
     if not whole or len(whole) > 120:
         return None
     if not re.search("[\u0621-\u064A]", whole):
-        return _english(whole.lower(), rang)
+        return alarm_phrases_en.parse(whole, rang)
     folded = fold(whole)
     m = _POLITE.match(folded)                                          # cut the same words from both
     lead = len(m.group(0).split()) if m else 0

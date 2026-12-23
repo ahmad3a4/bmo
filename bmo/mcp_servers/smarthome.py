@@ -37,7 +37,10 @@ import uuid as uuidlib
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 import requests                                                  # noqa: E402
+from bmo.log import get_log, once                                # noqa: E402
 from bmo.paths import CONFIG_PATH, DATA_DIR                      # noqa: E402
+
+log = get_log("SMARTHOME")                  # warnings go to data/mcp_smarthome.log
 
 STATE_FILE = os.path.join(DATA_DIR, "smarthome.json")
 SCAN_EVERY = 600          # seconds between full network scans
@@ -126,15 +129,15 @@ def probe_http(host):
                 name = ""
                 try:
                     name = _get(f"{base}/rpc/{comp.capitalize()}.GetConfig", params={"id": ch}).get("name") or ""
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug(f"{host} doesn't say what {key} is called: {e}")
                 found.append({"id": f"shelly:{info['id']}:{key}", "kind": "shelly2", "host": host,
                               "type": LIGHT if comp == "light" else PLUG, "channel": int(ch), "comp": comp,
                               "name": name or info.get("name") or f"Shelly {info.get('app', '')} {ch}".strip(),
                               "model": info.get("model", "")})
             return found
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug(f"{host} isn't a new Shelly: {e}")
     # Shelly Gen1
     try:
         info = _get(f"{base}/shelly")
@@ -147,16 +150,16 @@ def probe_http(host):
                                   "name": (item or {}).get("name") or settings.get("name") or f"Shelly {info['type']} {i}",
                                   "model": info["type"]})
             return found
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug(f"{host} isn't an old Shelly: {e}")
     # WLED
     try:
         info = _get(f"{base}/json/info")
         if info.get("brand") == "WLED" or "leds" in info:
             return [{"id": f"wled:{info.get('mac', host)}", "kind": "wled", "host": host, "type": LIGHT,
                      "name": info.get("name") or "WLED", "model": "WLED"}]
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug(f"{host} isn't a WLED light: {e}")
     # Tasmota
     try:
         st = _get(f"{base}/cm", params={"cmnd": "Status 0"})
@@ -170,8 +173,8 @@ def probe_http(host):
                               "relays": len(names), "type": LIGHT if is_light else PLUG,
                               "name": n or f"Tasmota {i}", "model": s.get("DeviceName", "Tasmota")})
             return found
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug(f"{host} isn't a Tasmota device: {e}")
     return found
 
 
@@ -259,7 +262,7 @@ def discover_yeelight(timeout=2.5):
         try:
             data, addr = s.recvfrom(4096)
         except socket.timeout:
-            continue
+            continue                    # nobody answered in this half second
         h = {k.lower(): v.strip() for k, v in re.findall(r"(?m)^([\w\-]+):(.*?)\r?$", data.decode(errors="ignore"))}
         if h.get("id"):
             out[h["id"]] = {"id": f"yeelight:{h['id']}", "kind": "yeelight", "host": addr[0], "type": LIGHT,
@@ -329,13 +332,13 @@ def discover_kasa(timeout=3):
                 light = "Light" in getattr(d, "modules", {})
                 out.append({"id": f"kasa:{d.mac}", "kind": "kasa", "host": host, "type": LIGHT if light else PLUG,
                             "name": d.alias or d.model, "model": d.model})
-            except Exception:
-                pass   # newer models need a TP-Link account login
+            except Exception as e:      # newer models need a TP-Link account login
+                once(log, f"Found a TP-Link device at {host}, but couldn't use it: {e}")
             finally:
                 try:
                     await d.disconnect()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug(f"Leaving {host}: {e}")
         return out
     try:
         return asyncio.run(run())
@@ -481,8 +484,10 @@ class SmartHome:
             self.names = d.get("names", {})
             self.hue_users = d.get("hue_users", {})
             self.hue_bridges = d.get("hue_bridges", {})
-        except Exception:
-            pass
+        except FileNotFoundError:
+            pass                        # the first start
+        except Exception as e:
+            log.warning(f"Couldn't read the list of devices, looking for them again: {e}")
 
     def _save(self):
         with self.lock:
@@ -558,8 +563,8 @@ class SmartHome:
                 p = line.split()
                 if p[2] != "0x0" and p[0] != me and ipaddress.ip_address(p[0]) in net:
                     hosts.append(p[0])
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning(f"Couldn't see who is on the Wi-Fi: {e}")
         return [h for h in hosts if h not in self.skip_hosts]
 
     def _refresh_hue(self):
@@ -577,8 +582,8 @@ class SmartHome:
             if user:
                 try:
                     new += self.add(hue_devices(bid, host, user))
-                except Exception:
-                    pass
+                except Exception as e:
+                    once(log, f"The Hue bridge at {host} didn't answer: {e}")
         return new
 
     def _start_mdns(self):
@@ -635,15 +640,15 @@ class SmartHome:
                 s.bind(("", port))
                 s.settimeout(1)
                 socks.append(s)
-            except OSError:
-                pass
+            except OSError as e:
+                log.warning(f"Can't listen for Tuya devices on port {port}: {e}")
         while socks:
             for s in socks:
                 try:
                     _, addr = s.recvfrom(2048)
                     self.tuya[addr[0]] = time.time()
                 except (socket.timeout, OSError):
-                    pass
+                    pass                # nothing said this second
 
     # Finding a device by what the owner said
     def find(self, said):

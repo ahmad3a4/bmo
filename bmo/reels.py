@@ -59,7 +59,7 @@ def _font(size, arabic=False):
         try:
             return ImageFont.truetype(path, size)
         except OSError:
-            continue
+            continue                    # not installed: try the next one
     return ImageFont.load_default(size=size)
 
 

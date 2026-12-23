@@ -217,7 +217,7 @@ Weather anywhere, news headlines, web search with a spoken summary, alarms, remi
 - "Set a timer for 10 minutes" / "حط تايمر ربع ساعة للأكل", then "how much time is left?" / "كم باقي على التايمر؟" and "cancel the timer" / "وقف التايمر".
 - If BMO was off when one was due, it tells you when it starts. An alarm up to 10 minutes late still rings.
 
-Plain Arabic sentences like these are understood on the Pi itself (`bmo/alarm_phrases.py`), so they are quick and don't need the brain. Anything less clear goes to the brain.
+Clear sentences like these are understood on the Pi itself, in both languages (`bmo/alarm_phrases.py`, `bmo/alarm_phrases_en.py`), so they are quick and don't need the brain. Anything less clear goes to the brain.
 
 ### Teaches itself new skills
 
@@ -780,6 +780,7 @@ bmo/
   media.py                  Memes, images and the live camera preview on screen
   alarms.py                 Alarms, snooze, reminders and timers
   alarm_phrases.py          "صحيني بكرا الساعة سبعة" → an alarm, without the brain
+  alarm_phrases_en.py       "Set a five-minute timer" → a timer, without the brain
   voice_commands.py         Memory, journal, diary and voice/face ID commands, in both languages
   ambient.py                Lo-fi mode
   games.py                  RetroArch launcher
@@ -804,7 +805,8 @@ bmo/
     selfie.py               Live preview, countdown, saved photo
     pc_control.py           Talks to the Windows PC agent
     spotify.py  home_assistant.py  notes.py  misc.py
-  instagram/                Scheduler, captions, card images, browser automation
+  instagram/                Scheduler, captions, card images, browser automation:
+                            web.py (login, photo, reel), story.py, page_js.py (scripts for the page)
   tools/                    One-off scripts (first settings, voice check, Spotify login, Instagram session import)
 bmo_pc_agent.py             The agent that runs on your Windows PC
 install_pc_agent_task.ps1   Starts the PC agent at Windows login
@@ -817,8 +819,9 @@ sounds/                     Chimes
 web/                        Control page, and remote.html for the phone remote
 docs/images/                Pictures for this README
 dynamic_skills/             Skills BMO wrote for itself
-tests/                      test_offline.py (no internet needed) and run_brain_corpus.py,
-                            which sends the sentences in commands.json to the real brain
+tests/                      test_offline.py runs everything, with no internet needed;
+                            test_pretend.py has the pretend microphone, TV and Instagram page.
+                            run_brain_corpus.py sends the sentences in commands.json to the real brain
 .github/workflows/          Runs test_offline.py on GitHub at every push
 voices/                     Piper voices (not in git)
 data/                       Everything personal (not in git)

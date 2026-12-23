@@ -1287,7 +1287,13 @@ def _close_quietly(f):
     try:
         f.close()
     except (BrokenPipeError, OSError, ValueError):
-        pass
+        pass                # closed already, or the program reading it is gone: both fine here
+
+
+def _end(process):
+    """Stop a sound that is playing."""
+    if process and process.poll() is None:
+        process.terminate()
 
 
 class ARIAVoice:
@@ -1333,8 +1339,8 @@ class ARIAVoice:
                     m = re.search(r"card (\d+):", line)
                     if m:
                         return f"plughw:{m.group(1)},0"
-        except Exception:
-            pass
+        except Exception as e:
+            get_log("TTS").warning(f"Couldn't list the sound cards, using the default one: {e}")
         return "default"
 
     def say(self, text, stop_event=None, on_start=None):
@@ -1475,17 +1481,9 @@ class ARIAVoice:
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     def stop(self):
-        if self._proc and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-            except Exception:
-                pass
+        _end(self._proc)
         self._proc = None
-        if self._p_sox and self._p_sox.poll() is None:
-            try:
-                self._p_sox.terminate()
-            except Exception:
-                pass
+        _end(self._p_sox)
         self._p_sox = None
 
     def shutdown(self):
@@ -1599,11 +1597,7 @@ class GroqVoice:
             self._play(audio, stop_event)
 
     def stop(self):
-        if self._proc and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-            except Exception:
-                pass
+        _end(self._proc)
         self._proc = None
         if self.fallback:
             self.fallback.stop()
@@ -1706,11 +1700,7 @@ class FishVoice:
             self.fallback.say(text, stop_event, on_start=on_start)
 
     def stop(self):
-        if self._proc and self._proc.poll() is None:
-            try:
-                self._proc.terminate()
-            except Exception:
-                pass
+        _end(self._proc)
         self._proc = None
         if self.fallback:
             self.fallback.stop()

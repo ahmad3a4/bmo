@@ -8,7 +8,7 @@ import time
 from bmo.core.shared import CFG, S
 from bmo.faces import boost_color
 from bmo.paths import FACES_DIR, PROJECT_ROOT
-from bmo.log import PRIVATE, get_log
+from bmo.log import PRIVATE, get_log, once
 
 gui_log = get_log("GUI")
 bmo_log = get_log("BMO")
@@ -279,8 +279,9 @@ class Screen:
         if self._root and not self.headless:
             try:
                 self._status_var.set(rtl_for_tk(msg or state, self._status_font.measure, 680))
-            except Exception:
-                pass
+            except Exception as e:
+                if not self._exiting:
+                    once(gui_log, f"Couldn't show the status line: {e}")
 
     def _clear_media(self):
         """Take the photo, video or QR code off the screen."""

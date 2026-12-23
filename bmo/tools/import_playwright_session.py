@@ -41,8 +41,8 @@ def import_to_playwright():
                 cookies = json.load(f)
             # Remove any existing sessionid to prevent duplicates
             cookies = [c for c in cookies if c.get("name") != "sessionid"]
-        except Exception:
-            pass
+        except Exception as e:
+            print(f"[!] Couldn't read the old cookies, starting with new ones: {e}")
 
     cookies.append(cookie)
 

@@ -162,7 +162,6 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
 
     def _process_command(self, text):
         """Silently process a command as if it were spoken."""
-        low = text.lower()
 
         # Check interrupts (only a bare "stop", not any sentence containing it)
         from bmo.skills.tools import STOP_TALKING
@@ -184,7 +183,7 @@ class BMOAPIHandler(SimpleHTTPRequestHandler):
             return
 
         # "list alarms", "cancel the gym alarm"…
-        answer = self.agent._check_alarm_shortcut(low)
+        answer = self.agent._check_alarm_shortcut(text)
         if answer:
             self.agent.enqueue(answer)
             self.agent.sfx.play("done")

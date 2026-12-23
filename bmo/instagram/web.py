@@ -21,6 +21,8 @@ from datetime import datetime
 from bmo.paths import IG_COOKIES_FILE as COOKIES_FILE, IG_TMP_DIR as _IG_TMP_DIR
 from bmo.storage import save_json
 from bmo.log import get_log
+from bmo.instagram import page_js
+from bmo.instagram.story import StoryUpload
 
 log = get_log("INSTAGRAM-WEB")
 
@@ -29,6 +31,10 @@ SYSTEM_CHROMIUM = "/usr/bin/chromium"
 CAPTION_BOX = ("div[aria-label='Write a caption...'], div[aria-label='Add a caption...'], "
                "div[aria-label*='caption' i][contenteditable='true'], "
                "div[contenteditable='true'][role='textbox']")
+
+USERNAME_FIELDS = ("input[name='username']", "input[autocomplete='username']",
+                   "input[aria-label='Phone number, username, or email']", "input[type='text']")
+PASSWORD_FIELDS = ("input[name='password']", "input[type='password']", "input[aria-label='Password']")
 
 try:
     from playwright.sync_api import sync_playwright, TimeoutError as PWTimeout
@@ -118,8 +124,8 @@ class InstagramWebPoster:
                 self._browser.close()
             if self._pw:
                 self._pw.stop()
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning(f"Closing the browser: {e}")
 
     # ── Cookie management ─────────────────────────────────────────────────────
     def _save_cookies(self):
@@ -179,195 +185,143 @@ class InstagramWebPoster:
         log.info("Logging in via browser...")
         try:
             page = self._page
-
-            # Go directly to login page
             page.goto(f"{self.IG_URL}/accounts/login/", timeout=30000,
                       wait_until="domcontentloaded")
             time.sleep(5)  # let JS render fully
-
-            # Dismiss GDPR / cookie consent wall if present
-            for consent_text in ["Allow all cookies", "Accept all", "Allow essential and optional cookies"]:
-                try:
-                    btn = page.locator(f"button:has-text('{consent_text}')").first
-                    if btn.is_visible(timeout=2000):
-                        btn.click()
-                        log.info(f"Dismissed cookie consent: {consent_text}")
-                        time.sleep(2)
-                        break
-                except Exception:
-                    pass
+            self._accept_cookies(page)
 
             # Save debug screenshot so we can see what loaded
             shot = os.path.join(_IG_TMP_DIR, "ig_login_debug.png")
             page.screenshot(path=shot)
             log.info(f"Debug screenshot: {shot}")
 
-
-            # Try multiple selector strategies for username field
-            username_sel = None
-            for sel in [
-                "input[name='username']",
-                "input[autocomplete='username']",
-                "input[aria-label='Phone number, username, or email']",
-                "input[type='text']",
-            ]:
-                try:
-                    page.wait_for_selector(sel, timeout=8000)
-                    username_sel = sel
-                    log.info(f"Found username field: {sel}")
-                    break
-                except Exception:
-                    continue
-
-            if not username_sel:
-                # Take another screenshot to show what's on page
+            if not self._fill_in(page, USERNAME_FIELDS, self.username, timeout=8000):
                 page.screenshot(path=shot)
                 log.warning(f"Could not find login form. See: {shot}")
                 return False
-
-            # Fill username
-            page.click(username_sel)
-            page.type(username_sel, self.username, delay=80)
-            time.sleep(0.5)
-
-            # Fill password
-            pwd_sel = None
-            for sel in [
-                "input[name='password']",
-                "input[type='password']",
-                "input[aria-label='Password']",
-            ]:
-                try:
-                    page.wait_for_selector(sel, timeout=5000)
-                    pwd_sel = sel
-                    break
-                except Exception:
-                    continue
-
-            if not pwd_sel:
+            password_field = self._fill_in(page, PASSWORD_FIELDS, self.password, timeout=5000)
+            if not password_field:
                 log.warning("Could not find password field.")
                 return False
+            self._submit_login(page, password_field)
 
-            page.click(pwd_sel)
-            page.type(pwd_sel, self.password, delay=80)
-            time.sleep(0.5)
-
-            # Click login button
-            clicked = False
-            for sel in [
-                "button[type='submit']",
-                "[type='submit']",
-                "button:has-text('Log in')",
-                "button:has-text('Log In')",
-                "text='Log in'",
-                "text='Log In'",
-            ]:
-                try:
-                    btn = page.locator(sel).first
-                    if btn.count() > 0:
-                        log.info(f"Clicking login button: {sel}")
-                        btn.click(force=True, timeout=3000)
-                        clicked = True
-                        break
-                except Exception as e:
-                    log.warning(f"Failed clicking with selector {sel}: {e}")
-                    continue
-
-            # Fallback 1: Direct JavaScript click fallback
-            time.sleep(1)
-            if "accounts/login" in page.url:
-                log.info("Still on login page. Trying direct JavaScript click fallback...")
-                try:
-                    js_clicked = page.evaluate("""
-                        () => {
-                            const btn = document.querySelector('button[type="submit"]') || 
-                                        document.querySelector('[type="submit"]') ||
-                                        Array.from(document.querySelectorAll('button, div, span, [role="button"]')).find(el => {
-                                            const txt = el.textContent.trim().toLowerCase();
-                                            return txt === 'log in' || txt === 'login';
-                                        });
-                            if (btn) {
-                                btn.click();
-                                return btn.tagName + " (" + btn.textContent.trim() + ")";
-                            }
-                            return null;
-                        }
-                    """)
-                    if js_clicked:
-                        log.info(f"JS click fallback successfully triggered on: {js_clicked}")
-                    else:
-                        log.warning("JS click fallback could not find any button.")
-                except Exception as e:
-                    log.warning(f"JS click fallback error: {e}")
-
-            # Fallback 2: Enter key press
-            time.sleep(1)
-            if "accounts/login" in page.url:
-                log.info("Still on login page. Sending Enter key to password field to force submit...")
-                try:
-                    page.focus(pwd_sel)
-                    page.press(pwd_sel, "Enter")
-                except Exception as e:
-                    log.warning(f"Failed to send Enter key: {e}")
-
-            # Wait for navigation away from accounts/login
-            log.info("Waiting for post-submit navigation...")
-            try:
-                page.wait_for_url(lambda url: "accounts/login" not in url, timeout=15000)
-                log.info(f"Navigated away from login page. New URL: {page.url}")
-            except Exception as e:
-                log.warning(f"Timed out waiting for URL change: {e}. Current URL: {page.url}")
-
-            # Let's wait a couple seconds for JS to process any post-login screens
-            time.sleep(5)
+            time.sleep(5)  # let JS process any post-login screens
             page.screenshot(path=shot)
             log.info(f"Post-login screenshot: {shot}")
+            self._explain_login_problem(page, shot)
+            self._dismiss_login_dialogs(page)
 
-            # Check if security challenge occurred
-            if "challenge" in page.url:
-                log.error("SECURITY CHALLENGE/CHECKPOINT DETECTED! Instagram is requesting verification.")
-                log.warning(f"Please check screenshot: {shot}")
-
-            # Check for visible error messages if still on login page
-            if "accounts/login" in page.url:
-                log.error("Still on login page. Checking for visible error messages...")
-                for err_sel in ["#loginForm p[role='alert']", "[role='alert']", "text='incorrect'"]:
-                    try:
-                        err_el = page.locator(err_sel).first
-                        if err_el.is_visible(timeout=2000):
-                            log.warning(f"Alert found on page: {err_el.text_content()}")
-                    except Exception:
-                        pass
-
-            # Dismiss "Save login info" / "Turn on notifications" dialogs
-            for dismiss_text in ["Not now", "Not Now", "Skip", "Later", "Cancel"]:
-                try:
-                    btn = page.locator(f"text='{dismiss_text}'").last
-                    if btn.is_visible(timeout=2000):
-                        btn.click(force=True)
-                        time.sleep(1)
-                except Exception:
-                    pass
-
-            # Verify login (fast check without interrupting redirects)
-            if self._is_logged_in(force_goto=False):
+            # First without interrupting redirects, then with a fresh look at the home page
+            if self._is_logged_in(force_goto=False) or self._is_logged_in(force_goto=True):
                 self._save_cookies()
                 self.logged_in = True
                 log.info("✓ Login successful! Cookies saved.")
                 return True
-            # Fallback with forced goto just in case
-            elif self._is_logged_in(force_goto=True):
-                self._save_cookies()
-                self.logged_in = True
-                log.info("✓ Login successful on fallback check! Cookies saved.")
-                return True
-            else:
-                log.error("Still not logged in after submit.")
-                return False
-
+            log.error("Still not logged in after submit.")
+            return False
         except Exception as e:
             log.error(f"Login error: {e}")
             return False
+
+    def _accept_cookies(self, page):
+        """The cookie consent wall, if there is one."""
+        for label in ["Allow all cookies", "Accept all", "Allow essential and optional cookies"]:
+            try:
+                btn = page.locator(f"button:has-text('{label}')").first
+                if btn.is_visible(timeout=2000):
+                    btn.click()
+                    log.info(f"Dismissed cookie consent: {label}")
+                    time.sleep(2)
+                    break
+            except Exception as e:
+                log.debug(f"Cookie consent {label!r}: {e}")
+
+    def _fill_in(self, page, selectors, text, timeout):
+        """Type into the first of these fields that exists. Returns its selector, or None."""
+        for sel in selectors:
+            try:
+                page.wait_for_selector(sel, timeout=timeout)
+            except Exception:
+                continue            # Instagram names its fields differently now and then: try the next
+            log.info(f"Found field: {sel}")
+            page.click(sel)
+            page.type(sel, text, delay=80)
+            time.sleep(0.5)
+            return sel
+        return None
+
+    def _submit_login(self, page, password_field):
+        """Click "Log in", in three ways if need be, and wait for the next page."""
+        for sel in [
+            "button[type='submit']",
+            "[type='submit']",
+            "button:has-text('Log in')",
+            "button:has-text('Log In')",
+            "text='Log in'",
+            "text='Log In'",
+        ]:
+            try:
+                btn = page.locator(sel).first
+                if btn.count() > 0:
+                    log.info(f"Clicking login button: {sel}")
+                    btn.click(force=True, timeout=3000)
+                    break
+            except Exception as e:
+                log.warning(f"Failed clicking with selector {sel}: {e}")
+
+        time.sleep(1)
+        if "accounts/login" in page.url:
+            log.info("Still on login page. Trying direct JavaScript click fallback...")
+            try:
+                clicked = page.evaluate(page_js.CLICK_LOG_IN)
+                if clicked:
+                    log.info(f"JS click fallback successfully triggered on: {clicked}")
+                else:
+                    log.warning("JS click fallback could not find any button.")
+            except Exception as e:
+                log.warning(f"JS click fallback error: {e}")
+
+        time.sleep(1)
+        if "accounts/login" in page.url:
+            log.info("Still on login page. Sending Enter key to password field to force submit...")
+            try:
+                page.focus(password_field)
+                page.press(password_field, "Enter")
+            except Exception as e:
+                log.warning(f"Failed to send Enter key: {e}")
+
+        log.info("Waiting for post-submit navigation...")
+        try:
+            page.wait_for_url(lambda url: "accounts/login" not in url, timeout=15000)
+            log.info(f"Navigated away from login page. New URL: {page.url}")
+        except Exception as e:
+            log.warning(f"Timed out waiting for URL change: {e}. Current URL: {page.url}")
+
+    def _explain_login_problem(self, page, shot):
+        """Say in the log what Instagram has against this login."""
+        if "challenge" in page.url:
+            log.error("SECURITY CHALLENGE/CHECKPOINT DETECTED! Instagram is requesting verification.")
+            log.warning(f"Please check screenshot: {shot}")
+        if "accounts/login" in page.url:
+            log.error("Still on login page. Checking for visible error messages...")
+            for sel in ["#loginForm p[role='alert']", "[role='alert']", "text='incorrect'"]:
+                try:
+                    alert = page.locator(sel).first
+                    if alert.is_visible(timeout=2000):
+                        log.warning(f"Alert found on page: {alert.text_content()}")
+                except Exception as e:
+                    log.debug(f"No message in {sel}: {e}")
+
+    def _dismiss_login_dialogs(self, page):
+        """ "Save login info?" and "Turn on notifications" """
+        for text in ["Not now", "Not Now", "Skip", "Later", "Cancel"]:
+            try:
+                btn = page.locator(f"text='{text}'").last
+                if btn.is_visible(timeout=2000):
+                    btn.click(force=True)
+                    time.sleep(1)
+            except Exception as e:
+                log.debug(f"Dialog button {text!r}: {e}")
 
     def connect(self) -> bool:
         """Verify credentials. Browser is opened on-demand for actions."""
@@ -408,8 +362,8 @@ class InstagramWebPoster:
             log.info("Cookies expired or missing — doing fresh login.")
             try:
                 os.remove(COOKIES_FILE)
-            except Exception:
-                pass
+            except FileNotFoundError:
+                pass                    # there were none
             if self.login():
                 logged_in = True
                 self.logged_in = True
@@ -434,6 +388,40 @@ class InstagramWebPoster:
             log.info(f"Closed on-demand browser. Active time: {time.time()-t_start:.1f}s")
 
         return res
+
+    # ── Steps that photos and reels share ─────────────────────────────────────
+    def _close_popups(self, page):
+        """ "Save your login info?", "Turn on notifications" """
+        for text in ["Not now", "Not Now", "Cancel"]:
+            try:
+                page.locator(f"text='{text}'").last.click(timeout=2000, force=True)
+                time.sleep(1)
+            except Exception:
+                pass                    # no such popup today
+
+    def _click_create(self, page):
+        """ "Create" in the left sidebar, then "Post" if it opens a menu."""
+        create = page.get_by_text("Create", exact=True).first
+        if not create.is_visible(timeout=3000):
+            create = page.locator("svg[aria-label='New post'], svg[aria-label='New Post']").locator("..").first
+        create.click(force=True)
+        time.sleep(2)
+        post = page.get_by_text("Post", exact=True).first
+        if post.is_visible(timeout=2000):
+            post.click(force=True)
+            log.info("Selected 'Post' from Create submenu.")
+            time.sleep(2)
+
+    def _wait_until_shared(self, page, *messages, tries):
+        """Instagram says when it's done; don't claim it before that."""
+        for _ in range(tries):
+            try:
+                if any(page.get_by_text(m, exact=False).first.is_visible(timeout=500) for m in messages):
+                    return True
+            except Exception as e:
+                log.debug(f"Looking for {messages[0]!r}: {e}")
+            time.sleep(2)
+        return False
 
     # ── Post photo to feed ────────────────────────────────────────────────────
     def post_photo(self, image_path: str, caption: str) -> str:
@@ -462,33 +450,13 @@ class InstagramWebPoster:
                 page.goto(self.IG_URL, timeout=15000)
                 # networkidle often times out on Instagram due to constant polling, so we ignore timeouts here
                 page.wait_for_load_state("networkidle", timeout=5000)
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug(f"Home page still busy: {e}")
             time.sleep(2)
 
-            # Dismiss blocking popups (Save Info, Notifications)
-            for popup_text in ["Not now", "Not Now", "Cancel"]:
-                try:
-                    page.locator(f"text='{popup_text}'").last.click(timeout=2000, force=True)
-                    time.sleep(1)
-                except Exception:
-                    pass
-
-            # Click "Create" in the left sidebar
+            self._close_popups(page)
             try:
-                # Desktop sidebar Create button (Target the text span, which is very reliable)
-                create_btn = page.get_by_text("Create", exact=True).first
-                if not create_btn.is_visible(timeout=3000):
-                    create_btn = page.locator("svg[aria-label='New post'], svg[aria-label='New Post']").locator("..").first
-                create_btn.click(force=True)
-                time.sleep(2)
-                
-                # Check if a submenu appeared ("Post", "Live Video")
-                post_submenu = page.get_by_text("Post", exact=True).first
-                if post_submenu.is_visible(timeout=2000):
-                    post_submenu.click(force=True)
-                    log.info("Selected 'Post' from Create submenu.")
-                    time.sleep(2)
+                self._click_create(page)
             except Exception as e:
                 desktop_context.close()
                 return f"Instagram post failed: Could not click Create button on desktop. {e}"
@@ -540,17 +508,7 @@ class InstagramWebPoster:
                 desktop_context.close()
                 return f"Instagram post failed: Could not click Share on desktop. {e}"
 
-            # Instagram says when it's done; don't claim it before that.
-            shared = False
-            for _ in range(30):
-                try:
-                    if page.get_by_text("Your post has been shared", exact=False).first.is_visible(timeout=500) \
-                            or page.get_by_text("Post shared", exact=False).first.is_visible(timeout=500):
-                        shared = True
-                        break
-                except Exception:
-                    pass
-                time.sleep(2)
+            shared = self._wait_until_shared(page, "Your post has been shared", "Post shared", tries=30)
 
             # Clean up
             self._context.add_cookies(desktop_context.cookies())
@@ -585,8 +543,8 @@ class InstagramWebPoster:
         def failed(msg):
             try:
                 page.screenshot(path=os.path.join(_IG_TMP_DIR, "reel_failed.png"))
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug(f"No screenshot of it: {e}")
             log.info(f"Reel: {msg}")
             return f"Instagram reel failed: {msg}"
         if not self.logged_in:
@@ -605,26 +563,12 @@ class InstagramWebPoster:
             try:
                 page.goto(self.IG_URL, timeout=20000)
                 page.wait_for_load_state("networkidle", timeout=5000)
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug(f"Home page still busy: {e}")
             time.sleep(2)
-            for text in ["Not now", "Not Now", "Cancel"]:
-                try:
-                    page.locator(f"text='{text}'").last.click(timeout=2000, force=True)
-                    time.sleep(1)
-                except Exception:
-                    pass
-
+            self._close_popups(page)
             try:
-                create = page.get_by_text("Create", exact=True).first
-                if not create.is_visible(timeout=3000):
-                    create = page.locator("svg[aria-label='New post'], svg[aria-label='New Post']").locator("..").first
-                create.click(force=True)
-                time.sleep(2)
-                post = page.get_by_text("Post", exact=True).first
-                if post.is_visible(timeout=2000):
-                    post.click(force=True)
-                    time.sleep(2)
+                self._click_create(page)
             except Exception as e:
                 return failed(f"could not open Create. {e}")
 
@@ -642,7 +586,7 @@ class InstagramWebPoster:
                 page.get_by_role("button", name="OK").first.click(timeout=4000)
                 time.sleep(1)
             except Exception:
-                pass
+                pass                    # it doesn't always ask
 
             # Crop -> Edit (cover, trim) -> caption
             for step in ("crop", "edit"):
@@ -674,16 +618,7 @@ class InstagramWebPoster:
                 return failed(f"could not click Share. {e}")
 
             # Uploading a video takes a while; Instagram says when it's done.
-            done = False
-            for _ in range(60):
-                try:
-                    if page.get_by_text("Your reel has been shared", exact=False).first.is_visible(timeout=500) \
-                            or page.get_by_text("Reel shared", exact=False).first.is_visible(timeout=500):
-                        done = True
-                        break
-                except Exception:
-                    pass
-                time.sleep(2)
+            done = self._wait_until_shared(page, "Your reel has been shared", "Reel shared", tries=60)
             self._context.add_cookies(ctx.cookies())
             self._save_cookies()
             if done:
@@ -696,8 +631,8 @@ class InstagramWebPoster:
         finally:
             try:
                 ctx.close()
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug(f"Closing the page: {e}")
 
     # ── Post story ────────────────────────────────────────────────────────────
     def post_story(self, image_path: str) -> str:
@@ -710,466 +645,16 @@ class InstagramWebPoster:
             return f"Image not found: {image_path}"
         try:
             log.info(f"Posting story: {image_path}")
-            page = self._page
-
-            page.goto(self.IG_URL, timeout=15000)
-            page.wait_for_load_state("networkidle", timeout=10000)
-            time.sleep(2)
-
-            # Dismiss blocking popups aggressively (Save Info, Add to Home Screen, etc.)
-            for popup_text in ["Not now", "Cancel", "Skip", "Close"]:
-                try:
-                    popup_btn = page.locator(f"text='{popup_text}'").last
-                    popup_btn.click(timeout=2000, force=True)
-                    log.info(f"Dismissed popup: {popup_text}")
-                    time.sleep(1)
-                except Exception:
-                    pass
-
-            # Sweep close icons and dynamic banner dismissals
-            try:
-                page.evaluate("""
-                    () => {
-                        const dismissTexts = ['not now', 'cancel', 'close', 'skip', 'later', 'no thanks'];
-                        const buttons = Array.from(document.querySelectorAll('button, [role="button"], span, a'));
-                        buttons.forEach(btn => {
-                            const txt = btn.textContent.trim().toLowerCase();
-                            if (dismissTexts.includes(txt)) {
-                                if (btn.offsetParent !== null) btn.click();
-                            }
-                        });
-                        
-                        const svgs = Array.from(document.querySelectorAll('svg'));
-                        svgs.forEach(svg => {
-                            const label = (svg.getAttribute('aria-label') || '').toLowerCase();
-                            if (label.includes('close') || label.includes('dismiss') || label.includes('cancel')) {
-                                const btn = svg.closest('button') || svg.closest('[role="button"]') || svg;
-                                if (btn && btn.offsetParent !== null) btn.click();
-                            }
-                        });
-                    }
-                """)
-                time.sleep(1)
-            except Exception:
-                pass
-
-            # 1. Register page-wide file chooser interceptor to completely prevent OS dialog deadlocks
-            uploaded = False
-            def handle_file_chooser(file_chooser):
-                try:
-                    log.info(f"Intercepted file chooser event page-wide! Setting files...")
-                    file_chooser.set_files(image_path)
-                    nonlocal uploaded
-                    uploaded = True
-                    log.info("Page-wide file chooser successfully processed!")
-                except Exception as ex:
-                    log.warning(f"Error setting files on intercepted chooser: {ex}")
-
-            page.on("filechooser", handle_file_chooser)
-
-            # 2. Path A: Direct DOM input injection (Safe, Fast, Bypasses all clicks)
-            try:
-                log.info("Analyzing DOM file inputs for direct injection...")
-                inputs_info = page.evaluate("""
-                    () => {
-                        const inputs = Array.from(document.querySelectorAll("input[type='file']"));
-                        return inputs.map((input, idx) => {
-                            const rect = input.getBoundingClientRect();
-                            let textContext = '';
-                            let parent = input.parentElement;
-                            for (let i = 0; i < 8; i++) {
-                                if (!parent) break;
-                                textContext += ' ' + parent.textContent + ' ' + (parent.getAttribute('aria-label') || '') + ' ' + (parent.className || '');
-                                parent = parent.parentElement;
-                            }
-                            textContext = textContext.toLowerCase();
-                            
-                            let type = 'unknown';
-                            if (textContext.includes('story') || textContext.includes('your story')) {
-                                type = 'story';
-                            } else if (textContext.includes('post') || textContext.includes('feed') || textContext.includes('create') || textContext.includes('new')) {
-                                type = 'post';
-                            }
-                            
-                            return {
-                                index: idx,
-                                type: type,
-                                top: rect.top,
-                                left: rect.left,
-                                isVisible: rect.width > 0 || rect.height > 0 || input.offsetParent !== null
-                            };
-                        });
-                    }
-                """)
-                
-                log.info(f"Found DOM file inputs: {inputs_info}")
-                
-                # Order the inputs by suitability for story:
-                candidate_indices = []
-                for info in inputs_info:
-                    if info['type'] == 'story':
-                        candidate_indices.append(info['index'])
-                
-                for info in inputs_info:
-                    if info['top'] < 250 and info['index'] not in candidate_indices:
-                        candidate_indices.append(info['index'])
-                        
-                for info in inputs_info:
-                    if info['index'] not in candidate_indices:
-                        candidate_indices.append(info['index'])
-                        
-                # Direct injection loop
-                for idx in candidate_indices:
-                    try:
-                        log.info(f"Trying direct injection on input index {idx}...")
-                        page.locator("input[type='file']").nth(idx).set_input_files(image_path)
-                        time.sleep(4)
-                        
-                        # Verify if composer loaded
-                        composer_loaded = page.evaluate("""
-                            () => {
-                                const elements = Array.from(document.querySelectorAll('button, div, span, [role="button"]'));
-                                return elements.some(el => {
-                                    const txt = el.textContent.trim().toLowerCase();
-                                    return txt.includes('next') || txt.includes('story') || txt.includes('share') || txt.includes('your story');
-                                });
-                            }
-                        """)
-                        if composer_loaded:
-                            log.info(f"Direct injection on input index {idx} succeeded! Story composer loaded.")
-                            uploaded = True
-                            break
-                    except Exception as e:
-                        log.warning(f"Direct injection on input index {idx} failed: {e}")
-            except Exception as e:
-                log.warning(f"DOM file input analysis failed: {e}")
-
-            # 3. Path B: Direct "Your story" bubble click (Protected by page-wide interceptor)
-            if not uploaded:
-                try:
-                    log.info("Direct injection didn't trigger composer. Clicking 'Your story' bubble...")
-                    your_story_btn = page.locator("text='Your story'").first
-                    if your_story_btn.is_visible(timeout=3000):
-                        your_story_btn.click(force=True, timeout=3000)
-                        # Wait for page-wide interceptor to resolve the file setting
-                        for _ in range(10):
-                            if uploaded:
-                                break
-                            time.sleep(0.5)
-                        if uploaded:
-                            log.info("Direct bubble click upload succeeded!")
-                            time.sleep(3)
-                except Exception as e:
-                    log.warning(f"Bubble click upload failed/bypassed: {e}")
-
-            # 4. Path C: Standard '+' click & 'Story' menu selection (Protected by page-wide interceptor)
-            if not uploaded:
-                clicked_plus = False
-                for sel in [
-                    "svg[aria-label='New post']",
-                    "svg[aria-label='New Post']",
-                    "svg[aria-label='Create']",
-                    "[aria-label='New post']",
-                    "[aria-label='New Post']",
-                    "[aria-label='Create']"
-                ]:
-                    try:
-                        plus_btn = page.locator(sel).first
-                        parent = plus_btn.locator("xpath=./ancestor::button[1] | ./ancestor::div[@role='button'][1] | .").first
-                        if parent.count() > 0 and parent.is_visible():
-                            log.info(f"Clicking '+' icon button natively with selector: {sel}")
-                            parent.click(force=True, timeout=3000)
-                            clicked_plus = True
-                            break
-                    except Exception:
-                        continue
-
-                # JS click fallback for '+' button
-                if not clicked_plus:
-                    log.info("Trying JS fallback to click '+' button...")
-                    try:
-                        js_plus = page.evaluate("""
-                            () => {
-                                const svg = document.querySelector('svg[aria-label="New post"]') || 
-                                            document.querySelector('svg[aria-label="New Post"]') ||
-                                            document.querySelector('svg[aria-label="Create"]');
-                                if (svg) {
-                                    const btn = svg.closest('button') || svg.closest('[role="button"]') || svg;
-                                    btn.click();
-                                    return true;
-                                }
-                                return false;
-                            }
-                        """)
-                        if js_plus:
-                            clicked_plus = True
-                            log.info("'+' button clicked via JS fallback.")
-                    except Exception as e:
-                        log.warning(f"JS '+' click failed: {e}")
-
-                # Bottom bar geometry clicker fallback for '+' button
-                if not clicked_plus:
-                    log.info("Trying bottom bar geometry clicker as fallback...")
-                    try:
-                        geom_clicked = page.evaluate("""
-                            () => {
-                                const navs = Array.from(document.querySelectorAll('div, nav, footer'));
-                                for (let el of navs) {
-                                    const rect = el.getBoundingClientRect();
-                                    const style = window.getComputedStyle(el);
-                                    if (style.position === 'fixed' && rect.bottom >= window.innerHeight - 5 && rect.width > 250) {
-                                        const items = Array.from(el.querySelectorAll('a, button, [role="link"], [role="button"]'));
-                                        const uniqueItems = [];
-                                        const seenX = new Set();
-                                        items.forEach(item => {
-                                            const r = item.getBoundingClientRect();
-                                            const centerX = Math.round(r.left + r.width / 2);
-                                            if (r.width > 0 && r.height > 0 && !seenX.has(centerX)) {
-                                                seenX.add(centerX);
-                                                uniqueItems.push({ el: item, x: centerX });
-                                            }
-                                        });
-                                        uniqueItems.sort((a, b) => a.x - b.x);
-                                        if (uniqueItems.length >= 3) {
-                                            const targetIdx = Math.floor(uniqueItems.length / 2);
-                                            uniqueItems[targetIdx].el.click();
-                                            return "Clicked item " + targetIdx + " out of " + uniqueItems.length + " in bottom bar";
-                                        }
-                                    }
-                                }
-                                return null;
-                            }
-                        """)
-                        if geom_clicked:
-                            log.info(f"'+' clicked via bottom bar geometry: {geom_clicked}")
-                            clicked_plus = True
-                    except Exception as e:
-                        log.warning(f"Geometry bottom bar click failed: {e}")
-
-                # Wait 2 seconds for popup menu to render
-                time.sleep(2)
-
-                # Click "Story" menu option natively
-                try:
-                    log.info("Clicking 'Story' option in popup...")
-                    story_btn = page.locator("text='Story'").last
-                    story_btn.click(force=True, timeout=3000)
-                    for _ in range(10):
-                        if uploaded:
-                            break
-                        time.sleep(0.5)
-                    if uploaded:
-                        log.info("Story menu click upload succeeded!")
-                        time.sleep(3)
-                except Exception as e:
-                    log.warning(f"'Story' menu click failed: {e}")
-
-            # 5. Path D: Absolute Fallbacks (No clicks, direct input population)
-            if not uploaded:
-                try:
-                    page.locator("input[type='file']").last.set_input_files(image_path)
-                    log.info("Fallback direct injection into last input succeeded.")
-                    uploaded = True
-                    time.sleep(3)
-                except Exception:
-                    pass
-
-            if not uploaded:
-                try:
-                    page.locator("input[type='file']").first.set_input_files(image_path)
-                    log.info("Fallback direct injection into first input succeeded.")
-                    uploaded = True
-                    time.sleep(3)
-                except Exception as ex:
-                    shot = os.path.join(_IG_TMP_DIR, "ig_create_debug.png")
-                    page.screenshot(path=shot)
-                    log.warning(f"Direct story file upload fallback failed: {ex}. See {shot}")
-                    return "Instagram story failed: Could not upload file."
-
-            # Switch to Story tab if it appears
-            try:
-                story_tab = page.locator("button:has-text('Story')").first
-                if story_tab.is_visible(timeout=3000):
-                    story_tab.click()
-                    time.sleep(1)
-            except Exception:
-                pass
-
-            # Click Next buttons to get through crop/filter screens
-            for _ in range(3):
-                try:
-                    next_btn = page.locator("button:has-text('Next')").first
-                    if next_btn.is_visible(timeout=3000):
-                        next_btn.click()
-                        time.sleep(2)
-                except Exception:
-                    break
-
-            # Wait for upload to complete and preview to show
-            log.info("Waiting for story preview to render...")
-            time.sleep(8)
-
-            # Share (Retry loop with JavaScript)
-            shared = False
-
-            # Direct Python-based Share Clicker (Extremely robust and instant)
-            for text_val in ["Your story", "Your Story", "Share", "Share to story", "Share to Story", "Share to"]:
-                try:
-                    share_btn = page.locator(f"text='{text_val}'").last
-                    if share_btn.is_visible(timeout=2000):
-                        log.info(f"Found final share button natively: '{text_val}'. Clicking...")
-                        share_btn.click(force=True)
-                        shared = True
-                        break
-                except Exception as e:
-                    log.warning(f"Direct Python share click failed for '{text_val}': {e}")
-
-            if not shared:
-                log.info("Native share buttons not visible/clickable. Proceeding to JS-based solver...")
-                for attempt in range(8):
-                    try:
-                        js_code = """
-                        () => {
-                            const viewportWidth = window.innerWidth;
-                            const viewportHeight = window.innerHeight;
-                            
-                            // Find all potential interactive elements
-                            const elements = Array.from(document.querySelectorAll('div, button, span, [role="button"], a, svg, path'));
-                            const candidates = [];
-                            
-                            elements.forEach(el => {
-                                const rect = el.getBoundingClientRect();
-                                if (rect.width === 0 || rect.height === 0) return;
-                                
-                                const txt = el.textContent.trim().toLowerCase();
-                                const label = (el.getAttribute('aria-label') || '').toLowerCase();
-                                
-                                let titleText = '';
-                                const title = el.querySelector('title');
-                                if (title) titleText = title.textContent.toLowerCase();
-                                
-                                const centerX = rect.left + rect.width / 2;
-                                const centerY = rect.top + rect.height / 2;
-                                
-                                let score = 0;
-                                const allText = (txt + ' ' + label + ' ' + titleText).trim();
-                                const matchesText = allText.includes('share') || allText.includes('story') || allText.includes('next') || allText.includes('your');
-                                
-                                if (matchesText) {
-                                    // Score based on exact text matches
-                                    if (allText.includes('share a story') || allText.includes('share to story')) {
-                                        score += 500;
-                                    } else if (allText.includes('your story')) {
-                                        score += 450;
-                                    } else if (allText.includes('share')) {
-                                        score += 400;
-                                    } else if (allText.includes('next')) {
-                                        score += 300;
-                                    } else if (allText.includes('story')) {
-                                        score += 200;
-                                    }
-                                }
-                                
-                                // Massive bonus if inside a dialog/modal container (e.g. share confirmation overlay)
-                                const isInsideDialog = el.closest('[role="dialog"]') || el.closest('div[class*="dialog"]') || el.closest('div[class*="modal"]');
-                                if (isInsideDialog) {
-                                    score += 1000;
-                                }
-                                
-                                // Middle bottom region criteria (only enforced if NOT inside a modal/dialog)
-                                const isNearHorizontalCenter = Math.abs(centerX - viewportWidth / 2) < (viewportWidth * 0.25);
-                                const isNearBottom = rect.bottom >= viewportHeight * 0.6;
-                                
-                                // Crucial safety check: The element must NEVER be at the top of the viewport
-                                // (this avoids misidentifying the stories tray or headers at the top)
-                                const isNotAtTop = rect.top >= 220 && centerY >= viewportHeight * 0.4;
-                                
-                                if (isNotAtTop && (isInsideDialog || (isNearHorizontalCenter && isNearBottom))) {
-                                    if (el.tagName.toLowerCase() === 'button' || el.getAttribute('role') === 'button') {
-                                        score += 100;
-                                    } else if (el.tagName.toLowerCase() === 'svg' || el.tagName.toLowerCase() === 'path') {
-                                        score += 50;
-                                    } else {
-                                        score += 10;
-                                    }
-                                    
-                                    // Distance penalties (only applied to non-dialog elements)
-                                    if (!isInsideDialog) {
-                                        const distFromCenterX = Math.abs(centerX - viewportWidth / 2);
-                                        score -= distFromCenterX / 5;
-                                    }
-                                    
-                                    candidates.push({ el, score });
-                                }
-                            });
-                            
-                            if (candidates.length > 0) {
-                                candidates.sort((a, b) => b.score - a.score);
-                                const bestCandidate = candidates[0].el;
-                                const clickTarget = bestCandidate.closest('button') || bestCandidate.closest('[role="button"]') || bestCandidate.closest('div[class*="html-div"]') || bestCandidate;
-                                
-                                // Mobile event dispatcher
-                                try { clickTarget.focus(); } catch(e){}
-                                
-                                // Trigger mousedown, mouseup, click
-                                const mouseEvents = ['mousedown', 'mouseup', 'click'];
-                                mouseEvents.forEach(evtType => {
-                                    const evt = new MouseEvent(evtType, {
-                                        bubbles: true,
-                                        cancelable: true,
-                                        view: window
-                                    });
-                                    clickTarget.dispatchEvent(evt);
-                                });
-                                
-                                // Trigger touchstart, touchend
-                                try {
-                                    const touchStart = new TouchEvent('touchstart', { bubbles: true, cancelable: true });
-                                    clickTarget.dispatchEvent(touchStart);
-                                    const touchEnd = new TouchEvent('touchend', { bubbles: true, cancelable: true });
-                                    clickTarget.dispatchEvent(touchEnd);
-                                } catch(e){}
-                                
-                                return "Clicked candidate via mobile events: " + clickTarget.tagName + " (" + clickTarget.textContent.trim() + ") with score " + candidates[0].score;
-                            }
-                            
-                            // 2. Simple text-based fallback
-                            for (let el of elements) {
-                                const txt = el.textContent.trim().toLowerCase();
-                                const rect = el.getBoundingClientRect();
-                                if (rect.top < 220 || rect.height === 0 || rect.width === 0) {
-                                    continue;
-                                }
-                                if (txt === 'share' || txt === 'next' || txt === 'your story' || txt === 'share to story' || txt.includes('share a story')) {
-                                    const clickTarget = el.closest('button') || el.closest('[role="button"]') || el;
-                                    clickTarget.click();
-                                    return "Simple text fallback clicked: " + txt;
-                                }
-                            }
-                            return null;
-                        }
-                        """
-                        clicked_txt = page.evaluate(js_code)
-                        if clicked_txt:
-                            log.info(f"Clicked share button: '{clicked_txt}'")
-                            shared = True
-                            break
-                    except Exception as e:
-                        log.warning(f"Share button click attempt failed: {e}")
-                    time.sleep(2)
-
-            if not shared:
-                dom_dump = os.path.join(_IG_TMP_DIR, "ig_share_debug.html")
-                with open(dom_dump, "w") as f:
-                    f.write(page.content())
-                log.warning(f"Could not find final share button. See {dom_dump}")
-                page.keyboard.press("Enter")
-
-            time.sleep(5)
+            story = StoryUpload(self._page, image_path)
+            story.open(self.IG_URL)
+            if not story.choose_picture():
+                return "Instagram story failed: Could not upload file."
+            shared = story.share()
             self._save_cookies()
+            if not shared:
+                return "Instagram story: I couldn't find the share button, so it's probably not up. Check the app."
             log.info("✓ Story posted!")
             return "Instagram story posted! ✓"
-
         except Exception as e:
             log.error(f"Story error: {e}")
             return f"Instagram story failed: {e}"
@@ -1189,6 +674,6 @@ class InstagramWebPoster:
                 m = re.search(r"([\d,]+)\s+Followers", el)
                 if m:
                     return m.group(1)
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning(f"Couldn't read the number of followers: {e}")
         return "N/A"

@@ -137,8 +137,8 @@ class GamesLauncher:
                                                  fill="black", outline="",
                                                  tags="blackout")
                     self.root.update_idletasks()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.warning(f"Couldn't black out the screen: {e}")
             if threading.current_thread() is threading.main_thread():
                 _do()
             else:
@@ -152,8 +152,8 @@ class GamesLauncher:
                 try:
                     self.root.lower()
                     self.root.update_idletasks()
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.warning(f"Couldn't put BMO's window behind the game: {e}")
             if threading.current_thread() is threading.main_thread():
                 _do()
             else:

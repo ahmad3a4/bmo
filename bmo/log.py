@@ -14,6 +14,9 @@ What people say, BMO's answers and who was recognized only go to the screen:
 Everything else is also kept in data/logs/bmo.log. Keys and passwords from config.json
 are blacked out in both.
 
+An error BMO can live with still leaves a line: log.debug(...) (shown with log_level "debug"),
+or once(log, ...) for something that is tried again every few seconds.
+
 Without start() (tests, bmo/tools, the MCP servers) only warnings show, on stderr.
 """
 import logging
@@ -32,6 +35,18 @@ _SECRET = re.compile(r"(?:^|_)(?:keys?|tokens?|secrets?|passwords?|pass|pin|sess
 
 def get_log(tag):
     return logging.getLogger(f"bmo.{tag}")
+
+
+_said = set()
+
+
+def once(log, message):
+    """A warning the first time, then only for log_level "debug": for things tried every few seconds."""
+    if len(_said) > 500:
+        _said.clear()
+    new = (log.name, message) not in _said
+    _said.add((log.name, message))
+    log.log(logging.WARNING if new else logging.DEBUG, message)
 
 
 def secrets_in(settings, all_of_it=False):

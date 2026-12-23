@@ -86,8 +86,8 @@ class AmbientMode:
                         success = True
                         log.info(f"Successfully started {stream_url} with cvlc")
                         break
-                except Exception:
-                    continue
+                except Exception as e:
+                    log.warning(f"Error starting cvlc: {e}")
 
         if not success:
             self._active = False
@@ -114,11 +114,11 @@ class AmbientMode:
             try:
                 self._music_proc.terminate()
                 self._music_proc.wait(timeout=2)
-            except:
+            except Exception:
                 try:
                     self._music_proc.kill()
-                except:
-                    pass
+                except OSError as e:
+                    log.debug(f"Stopping the music: {e}")
             self._music_proc = None
 
         if self.media:
