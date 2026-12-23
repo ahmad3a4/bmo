@@ -244,8 +244,8 @@ class MediaDisplay:
             if self._canvas and self._img_id:
                 try:
                     self._canvas.after(0, self._canvas.delete, self._img_id)
-                except Exception:
-                    pass
+                except Exception as e:
+                    log.debug(f"Taking a picture off the screen: {e}")
                 self._img_id = None
                 self._tk_img = None
         return "Image display cleared."

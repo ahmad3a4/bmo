@@ -34,12 +34,13 @@ EMOTIONS = {
     "surprised": ("confused", "Whoa! I did not expect that!", "واو! ما توقعتها أبداً!"),
 }
 
-# Typed text is spoken out loud at work: refuse these. Whole words only, with the
+# Typed text is spoken out loud: refuse these. Whole words only, with the
 # endings and prefixes people add, so "push it", كسر or ميكانيكي are fine.
 _RUDE_WORD = re.compile(
     # English
-    r"(?:mother|bull|dumb|dip)?(?:fuck|shit)\w*|bitch\w*|cunts?|dick(?:s|heads?)?|puss(?:y|ies)|"
-    r"assholes?|whores?|sluts?|slutty|nigg\w*|fag(?:s|gots?)?|porn\w*|sex(?:y|ual)?|"
+    r"(?:mother|bull|dumb|dip)?(?:fuck|shit(?!ake))\w*|(?:mother)?(?:fck|fuk|phuck|fuq)(?:s|u|er|ed|in|ing|off)?|"
+    r"wtf|stfu|bi(?:a|y)?tch\w*|cunts?|dick(?:s|heads?)?|puss(?:y|ies)|"
+    r"assholes?|whores?|sluts?|slutty|nigg(?!ard|l)\w*|fag(?:s|gots?)?|porn\w*|sex(?:y|ual)?|"
     # Arabic, after _fold(): (و/يا/ال…) + the word + (ك/ه/ها/امك/اختك…)
     r"(?:و|يا|ال)*كس(?:ي|ك|ه|ها|م|مك|مه|مها|ام|امك|امه|امها|اخت|اختك|اخته|اختها)?|"
     r"(?:و|يا|ال)*(?:[ايتنب])?نيك(?:ك|ه|ها|هم|وا|ني)?|(?:و|يا|ال)*منيك(?:ه|ين|ات)?|"
@@ -49,6 +50,11 @@ _RUDE_WORD = re.compile(
 _RUDE_PHRASE = re.compile(r"ابن\s*الكلب")
 # Long enough to be safe to look for across spaces too ("fu ck").
 _RUDE_ANYWHERE = re.compile(r"fuck|شرموط")
+# "sh1t", "@sshole", "f*ck": the letter that was meant, or a hole to fill in.
+_LOOKS_LIKE = str.maketrans("013457@$!|", "oieastasii")
+_HOLES = re.compile(r"[*#•×]")
+_WITH_HOLES = ("fuck fucks fucker fucked fucking motherfucker motherfucking shit shits shitty bullshit bitch bitches cunt cunts "
+               "dick dicks dickhead pussy asshole assholes whore whores slut sluts nigga nigger porn").split()
 
 
 def _fold(text):
@@ -57,7 +63,25 @@ def _fold(text):
     return re.sub(r"(.)\1{2,}", r"\1", t)
 
 
+def _disguised(text):
+    """A rude word with other signs in it: "sh1t", "b!tch", "f**k"."""
+    for w in (text or "").lower().split():
+        w = w.strip(".,?\"'()[]:;~")
+        plain = w.rstrip("!")
+        if re.search(r"[a-z]", plain) and re.search(r"[0-9@$!|]", plain) and any(
+                _RUDE_WORD.fullmatch(plain.translate(_LOOKS_LIKE).replace("i", i) if i == "l" else plain.translate(_LOOKS_LIKE))
+                for i in "il"):
+            return True
+        if len(plain) > 3 and re.match(r"[a-z]", plain) and _HOLES.search(plain):
+            guess = re.compile("".join("." if _HOLES.match(c) else re.escape(c) for c in plain))
+            if any(guess.fullmatch(rude) for rude in _WITH_HOLES):
+                return True
+    return False
+
+
 def is_rude(text):
+    if _disguised(text):
+        return True
     t = _fold(text)
     if _RUDE_PHRASE.search(t) or _RUDE_ANYWHERE.search(re.sub(r"[\W_]+", "", t)):
         return True

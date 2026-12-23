@@ -14,7 +14,7 @@ import time
 import datetime
 import os
 
-from bmo.log import get_log
+from bmo.log import get_log, once
 
 log = get_log("HUD")
 
@@ -94,8 +94,8 @@ class BMOHud:
                         self._song       = ""
                         self._artist     = ""
                         self._is_playing = False
-            except Exception:
-                pass
+            except Exception as e:
+                once(log, f"Couldn't ask Spotify what is playing: {e}")
             time.sleep(6)
 
     def _poll_system(self):
@@ -109,8 +109,8 @@ class BMOHud:
                         self._temp = int(f.read().strip()) / 1000
                 except Exception:
                     self._temp = None
-            except Exception:
-                pass
+            except Exception as e:
+                once(log, f"Couldn't read the system's numbers: {e}")
             time.sleep(5)
 
 
@@ -170,5 +170,5 @@ class BMOHud:
             if bbox and bbox[2] < 0: # right edge of text < 0
                 self._scroll_offset = float(w) # Reset to right edge of screen
 
-        except Exception:
-            pass
+        except Exception as e:
+            once(log, f"Couldn't draw the bar: {e}")

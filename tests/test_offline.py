@@ -1212,10 +1212,13 @@ def test_calculator_refuses_numbers_that_never_finish():
 def test_swear_filter_knows_normal_words():
     from bmo.remote import is_rude
     for t in ("ك س", "F.U.C.K", "f u c k", "fu ck", "fuuuck you", "s h i t", "bullshit", "you bitch", "يلعن أبوك",
-              "كس امك", "يا شرموطة", "الله يلعنك", "ابن الكلب", "ك.س", "يا منيك"):
+              "كس امك", "يا شرموطة", "الله يلعنك", "ابن الكلب", "ك.س", "يا منيك",
+              "sh1t", "5hit", "b!tch", "@sshole", "a$$hole", "f*ck", "F***", "you b*tch!!", "fck you", "wtf", "d1ck"):
         assert is_rude(t), t
     for t in ("wash it please", "push it", "اعكس الصورة", "كسر الباب", "دخول مجاني", "زبدة", "عندي زبون", "ميكانيكي",
-              "Essex", "a bit chilly", "who remembers", "الفريق حبيبي", "خولة", "تكسي", "A B C", "سكس سفن"):
+              "Essex", "a bit chilly", "who remembers", "الفريق حبيبي", "خولة", "تكسي", "A B C", "سكس سفن",
+              "Shitake mushrooms", "Fukushima", "2*3*4", "mp3", "covid19", "C3PO!", "good*", "ok***", "@ahmad hi", "$5 please",
+              "5alas", "7abibi", "h1 there"):
         assert not is_rude(t), t
     assert not [c["say"] for c in _cases() if is_rude(c["say"])]
 
@@ -1663,6 +1666,46 @@ def test_alarm_phrases():
     assert pick_time(["07:00", "19:00"], "tomorrow", three) == "07:00"
 
 
+def test_english_alarm_phrases():
+    from bmo.alarm_phrases import parse
+    timer = lambda seconds, label="timer": {"action": "set_timer", "seconds": seconds, "label": label}
+    alarm = lambda *times, label="alarm", **more: dict({"action": "alarm_set", "label": label, "times": list(times)}, **more)
+    remind = lambda text, **more: dict({"action": "reminder_add", "text": text}, **more)
+    wants = {
+        "Set a timer for five minutes.": timer(300), "set a five-minute timer": timer(300), "timer for half an hour": timer(1800),
+        "Set an hour timer": timer(3600), "set a timer for an hour and a half": timer(5400), "start a 1 hour 30 minute timer": timer(5400),
+        "BMO, can you set a timer for ninety seconds please?": timer(90), "two and a half minute timer": timer(150),
+        "set a pasta timer for 8 minutes": timer(480, "pasta"), "set a timer for twenty-five minutes for the eggs": timer(1500, "eggs"),
+        "wake me up at 7": alarm("07:00"), "wake me up at seven thirty tomorrow": alarm("07:30", day="tomorrow"),
+        "wake me up at 7:15 a.m.": alarm("07:15"), "Wake me tomorrow at half past six": alarm("06:30", day="tomorrow"),
+        "wake me up at quarter to eight": alarm("07:45"), "wake me up on Friday at 9": alarm("09:00", day="friday"),
+        "set an alarm for 7": alarm("07:00", "19:00"), "set an alarm for noon": alarm("12:00"),
+        "set an alarm for 9 tonight": alarm("21:00"), "set a gym alarm for 6 am": alarm("06:00", label="gym"),
+        "set a 7 am alarm for work": alarm("07:00", label="work"), "set an alarm for school at 7 am": alarm("07:00", label="school"),
+        "set a daily alarm for 8 o'clock in the morning": alarm("08:00", repeat="daily"),
+        "wake me up in 20 minutes": {"action": "alarm_set", "in_seconds": 1200, "label": "alarm"},
+        "remind me to drink water in 20 minutes": remind("drink water", minutes=20),
+        "remind me in an hour to call Mom": remind("call Mom", minutes=60),
+        "remind me to call Mom at 5": remind("call Mom", times=["05:00", "17:00"]),
+        "remind me tomorrow to call Ali at 5 pm": remind("call Ali", times=["17:00"], day="tomorrow"),
+        "remind me to look at 5 pictures in 10 minutes": remind("look at 5 pictures", minutes=10),
+        "remind me every day at 9 pm to take my medicine": alarm("21:00", label="take my medicine", repeat="daily"),
+        "cancel the seven thirty alarm": {"action": "alarm_cancel", "label": "", "times": ["07:30", "19:30"]},
+        "delete all alarms": {"action": "alarm_cancel", "label": "all"},
+    }
+    for text, want in wants.items():
+        assert parse(text) == want, (text, parse(text))
+    # Half understood, a question, or two things at once: the brain's job.
+    for text in ("set a timer", "set a timer for 7 pm", "don't set a timer for five minutes", "did you set a timer for five minutes",
+                 "how long is a five minute timer", "my timer for 5 minutes is over", "set a timer for 5 minutes and one for 10 minutes",
+                 "set a timer for 5 minutes then turn off the TV", "set an alarm for 7 and 8", "set an alarm for 7 to 8",
+                 "set an alarm for 7 on weekdays", "set an alarm every Friday at 7", "set an alarm for 25:00", "wake me up before 7",
+                 "wake me up when September ends", "wake me up in the morning", "make a joke about an alarm at 7", "remind me to call Mom",
+                 "remind me to call the office between 5 and 6 pm", "remind me to book a table for 5 pm", "remind me of my childhood",
+                 "remind me in 5 minutes to check the oven and set an alarm for 7", "I want to go to the gym at 7"):
+        assert parse(text) is None, (text, parse(text))
+
+
 def test_alarm_actions_reach_the_alarms():
     """The phrase, the real router and the real alarms together."""
     import datetime as dt
@@ -1962,6 +2005,55 @@ def test_reel_through_instagrapi_brings_its_own_cover():
         assert "published" in poster.post_reel(video, "hi") and seen[1:3] == [360, 640], seen
 
 
+def test_damaged_alarms_are_skipped_and_logged_once():
+    """One bad entry used to be skipped without a word; now the log says so, once, not every second."""
+    import datetime as dt
+    import io
+    import logging
+    import bmo.alarms as al
+    from bmo import log as L
+    out = io.StringIO()
+    handler, top = logging.StreamHandler(out), logging.getLogger("bmo")
+    top.addHandler(handler)
+    with tempfile.TemporaryDirectory() as tmp:
+        old = al.ALARM_FILE, al.REMIND_FILE, al.TIMER_FILE
+        al.ALARM_FILE, al.REMIND_FILE, al.TIMER_FILE = (os.path.join(tmp, n) for n in ("a.json", "r.json", "t.json"))
+        L._said.clear()
+        try:
+            soon = (dt.datetime.now() - dt.timedelta(seconds=5)).isoformat()
+            for path, bad, good in ((al.ALARM_FILE, {"label": "secret"}, {"time": "07:00", "label": "ok", "at": soon}),
+                                    (al.REMIND_FILE, {"text": "secret"}, {"text": "drink", "fire_at": soon}),
+                                    (al.TIMER_FILE, {"ends": "zzz"}, {"label": "tea", "ends": soon})):
+                with open(path, "w") as f:
+                    json.dump([bad, good], f)
+            said = []
+            manager = al.AlarmManager(said.append, start=False)
+            for _ in range(3):
+                manager.check()
+            assert len(said) == 3, said                                 # the good ones still ring
+        finally:
+            al.ALARM_FILE, al.REMIND_FILE, al.TIMER_FILE = old
+            top.removeHandler(handler)
+    text = out.getvalue()
+    assert text.count("Skipping a damaged") == 3 and "secret" not in text, text
+
+
+def test_no_error_disappears_without_a_word():
+    """`except: pass` hides bugs. Log it, or say next to it why it is fine."""
+    import ast
+    import glob
+    silent = []
+    for path in [os.path.join(ROOT, "aria.py")] + glob.glob(os.path.join(ROOT, "bmo", "**", "*.py"), recursive=True):
+        with open(path, encoding="utf-8") as f:
+            source = f.read()
+        lines = source.split("\n")
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.ExceptHandler) and all(isinstance(b, (ast.Pass, ast.Continue)) for b in node.body):
+                if "#" not in lines[node.body[-1].lineno - 1]:
+                    silent.append(f"{os.path.relpath(path, ROOT)}:{node.lineno}")
+    assert not silent, silent
+
+
 # ── The log ──────────────────────────────────────────────────────────────────
 
 def test_the_log_keeps_keys_and_talk_out_of_the_file():
@@ -2172,8 +2264,9 @@ def test_self_test_reports_what_is_missing():
     assert "gsk_secret" not in out
 
 
-if __name__ == "__main__":
-    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+def run(where):
+    """Run every test in `where`, say how each went, and exit with 1 if one failed."""
+    tests = [(n, f) for n, f in sorted(where.items()) if n.startswith("test_") and callable(f)]
     failed = 0
     for name, fn in tests:
         try:
@@ -2185,3 +2278,8 @@ if __name__ == "__main__":
             traceback.print_exc()
     print(f"\n{len(tests) - failed}/{len(tests)} passed")
     sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    import test_pretend             # the pretend microphone, TV, Instagram page and web page
+    run({**vars(test_pretend), **globals()})

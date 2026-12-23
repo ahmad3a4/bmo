@@ -458,7 +458,7 @@ class ADBController:
                 with socket.create_connection((ip, self.port), timeout=2):
                     pass
             except OSError:
-                continue
+                continue                # no TV at this address
             adb_log.info(f"TV moved from {self.ip} to {ip}; saving it in config.json.")
             self.ip, self.target = ip, f"{ip}:{self.port}"
             from bmo.config import update_config
@@ -520,8 +520,9 @@ class ADBController:
             return True
         return self._connect()
 
-    def _shell(self, cmd: str, timeout: int = 8) -> str | None:
+    def _shell(self, cmd: str, timeout: int = 8, again: bool = True) -> str | None:
         """Run an adb shell command. Returns None on failure, '' on empty success."""
+        self._cut_off = False        # the line broke after the command was sent
         if not self.available:
             return None
         if not self._ensure_connected():
@@ -531,12 +532,19 @@ class ADBController:
                 ["adb", "-s", self.target, "shell", cmd],
                 capture_output=True, text=True, timeout=timeout
             )
-            if r.returncode != 0 and "error" in (r.stderr or "").lower():
+            if r.returncode == 0:
+                return r.stdout.strip()
+            problem = (r.stderr or "").strip()
+            if problem.startswith(("adb:", "error:")):     # (Android's own start with "Error:")
+                # adb itself lost the TV ("device not found", "device offline"), so the
+                # command never got there: connect again and send it once more.
                 self.connected = False
-                return None
-            return r.stdout.strip()
+                return self._shell(cmd, timeout, again=False) if again else None
+            self._cut_off = not problem
+            adb_log.debug(f"The TV refused {cmd.split()[0]!r}: {problem[:200]}")
+            return None
         except subprocess.TimeoutExpired:
-            self.connected = False
+            self.connected, self._cut_off = False, True
             return None
         except Exception as e:
             self.connected = False
@@ -562,9 +570,19 @@ class ADBController:
                 return "TV is unreachable — it may already be off."
             if action == "on":
                 return "TV is unreachable — it may be in deep sleep. Try the physical remote first."
-            return (f"Cannot reach TV at {self.target}. "
-                    "Check: Settings → System → Developer Options → Network debugging: ON")
+            return self._lost()
         return None
+
+    def _lost(self) -> str:
+        return (f"Cannot reach TV at {self.target}. "
+                "Check: Settings → System → Developer Options → Network debugging: ON")
+
+    def _press(self, key, done: str, times: int = 1) -> str:
+        """Press a key on the TV. Returns `done`, or that the TV couldn't be reached."""
+        for _ in range(times):
+            if not self._keyevent(key):
+                return self._lost()
+        return done
 
     def pair(self, pair_port: int, pair_code: str) -> str:
         """
@@ -591,7 +609,7 @@ class ADBController:
         if err: return err
         state = self._shell("dumpsys power | grep 'Display Power'") or ""
         if "OFF" in state.upper() or not state:
-            self._keyevent("power")
+            return self._press("power", "TV turned on.")
         return "TV turned on."
 
     def turn_off(self) -> str:
@@ -601,28 +619,24 @@ class ADBController:
         state = self._shell("dumpsys power | grep 'Display Power'") or ""
         if "OFF" in state.upper():
             return "TV is already off."
-        self._keyevent("power")
-        return "TV turned off."
+        if self._keyevent("power") or self._cut_off:     # some fall asleep before they answer
+            return "TV turned off."
+        return self._lost()
 
     def volume_up(self, steps: int = 3) -> str:
         err = self._not_available()
         if err: return err
-        for _ in range(steps):
-            self._keyevent("volume_up")
-        return "Volume up."
+        return self._press("volume_up", "Volume up.", steps)
 
     def volume_down(self, steps: int = 3) -> str:
         err = self._not_available()
         if err: return err
-        for _ in range(steps):
-            self._keyevent("volume_down")
-        return "Volume down."
+        return self._press("volume_down", "Volume down.", steps)
 
     def mute(self) -> str:
         err = self._not_available()
         if err: return err
-        self._keyevent("mute")
-        return "TV muted."
+        return self._press("mute", "TV muted.")
 
     def set_volume(self, level: int) -> str:
         """Set absolute volume. Queries max range for accuracy."""
@@ -643,24 +657,21 @@ class ADBController:
         
         # Try 'media' command first
         res = self._shell(f"media volume --stream 3 --set {steps}")
-        
+
         # Fallback: cmd audio (newer Android)
         if res is None:
-            self._shell(f"cmd audio volume --stream 3 --set {steps}")
-        
-        return f"TV volume set to {level} percent."
+            res = self._shell(f"cmd audio volume --stream 3 --set {steps}")
+        return self._lost() if res is None else f"TV volume set to {level} percent."
 
     def go_home(self) -> str:
         err = self._not_available()
         if err: return err
-        self._keyevent("home")
-        return "TV home screen."
+        return self._press("home", "TV home screen.")
 
     def go_back(self) -> str:
         err = self._not_available()
         if err: return err
-        self._keyevent("back")
-        return "TV back."
+        return self._press("back", "TV back.")
 
     def set_channel(self, channel: int) -> str:
         err = self._not_available()
@@ -668,8 +679,7 @@ class ADBController:
         for digit in str(channel):
             self._shell(f"input keyevent {7 + int(digit)}")
         time.sleep(0.3)
-        self._keyevent("enter")
-        return f"TV channel {channel}."
+        return self._press("enter", f"TV channel {channel}.")
 
     def launch_app(self, app_name: str) -> str:
         err = self._not_available()
@@ -704,7 +714,7 @@ class ADBController:
 
         result = self._shell(f"monkey -p {shlex.quote(pkg)} -c android.intent.category.LAUNCHER 1", timeout=10)
         if result is None:
-            return f"Failed to launch {app_name}."
+            return f"Failed to launch {app_name}." if self.connected else self._lost()
         return f"Launching {app_name} on TV."
 
     def search(self, query: str) -> str:
@@ -720,7 +730,8 @@ class ADBController:
         # Generic approach: Open search bar (Keycode 84) or YouTube Search
         # Best way for TV: Launch YouTube and send search query
         uri = f"vnd.youtube.tv://search?q={query.replace(' ', '+')}"
-        self._shell(f"am start -a android.intent.action.VIEW -d {shlex.quote(uri)}")
+        if self._shell(f"am start -a android.intent.action.VIEW -d {shlex.quote(uri)}") is None:
+            return "Failed to launch YouTube." if self.connected else self._lost()
         
         # Fallback if YouTube isn't the target or doesn't work:
         # self._keyevent(84) # Search key
@@ -736,8 +747,7 @@ class ADBController:
         
         code = self.KEYS.get(key_name.lower())
         if code:
-            self._keyevent(code)
-            return f"Pressed {key_name} on TV."
+            return self._press(code, f"Pressed {key_name} on TV.")
         
         # Fallback: try to type it as text
         return self.send_text(key_name)
@@ -760,7 +770,8 @@ class ADBController:
         err = self._not_available()
         if err: return err
         escaped = text.replace(" ", "%s")
-        self._shell(f"input text {shlex.quote(escaped)}")
+        if self._shell(f"input text {shlex.quote(escaped)}") is None:
+            return self._lost()
         return f"Typed '{text}' on TV."
 
     def reconnect(self) -> str:

@@ -238,8 +238,8 @@ class ARIAAgent(Listening, Speaking, Actions, Commands, Presence, Screen):
             self.instagram = InstagramScheduler(CFG, speak_cb=self._say_result if CFG.get("instagram_announce", True) else None)
             self.skills.set_instagram(self.instagram)
             bmo_log.info("Instagram scheduler active.")
-        except ImportError:
-            pass
+        except ImportError as e:
+            bmo_log.warning(f"Instagram is off, a package is missing: {e}")
         except Exception as e:
             bmo_log.warning(f"Instagram init error: {e}")
 
@@ -297,8 +297,8 @@ class ARIAAgent(Listening, Speaking, Actions, Commands, Presence, Screen):
                 get_log("WARMUP").info("Warming up Ollama locally...")
                 self.ai.ollama.ask("System warmup.")
                 self.ai.ollama.reset()
-        except Exception:
-            pass
+        except Exception as e:
+            get_log("WARMUP").warning(f"Ollama didn't warm up: {e}")
 
     # ─── The main loop ───────────────────────────────────────────────────────
     def _main_loop(self):
@@ -521,18 +521,18 @@ class ARIAAgent(Listening, Speaking, Actions, Commands, Presence, Screen):
         # Stop piper + any active audio BEFORE exit to prevent ALSA crash
         try:
             self.voice.shutdown()
-        except Exception:
-            pass
+        except Exception as e:
+            bmo_log.debug(f"Stopping the voice: {e}")
         try:
             sd.stop()
-        except Exception:
-            pass
+        except Exception as e:
+            bmo_log.debug(f"Stopping the sound: {e}")
         bmo_log.info("Shutting down.")
         if self._root:
             try:
                 self._root.quit()
-            except Exception:
-                pass
+            except Exception as e:
+                bmo_log.debug(f"Closing the window: {e}")
 
         if poweroff:
             os.system("sudo shutdown -h now")

@@ -394,8 +394,10 @@ class BMOCardGenerator:
                     "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
                     "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
                 ]:
-                    try: return ImageFont.truetype(fp, size)
-                    except: continue
+                    try:
+                        return ImageFont.truetype(fp, size)
+                    except OSError:
+                        continue        # not installed: try the next one
                 return ImageFont.load_default()
 
             if not story:
@@ -434,8 +436,8 @@ class BMOCardGenerator:
             try:
                 from PIL import Image
                 Image.new("RGB", (W, H), (78, 205, 196)).save(path, "JPEG", quality=85)
-            except Exception:
-                pass
+            except Exception as e:
+                log.error(f"No picture at all: {e}")
 
     def _get_palette(self):
         """Pick a professional preset palette or mathematically generate a harmonized one."""
@@ -543,8 +545,8 @@ class InstagramPoster:
                 log.warning(f"Saved session invalid ({e}) — doing fresh login.")
                 try:
                     os.remove(SESSION_FILE)
-                except Exception:
-                    pass
+                except OSError as e:
+                    log.debug(f"Removing the old session: {e}")
                 self.cl = Client()  # reset client
             except Exception as e:
                 # Could be a transient network/timeout error, not necessarily

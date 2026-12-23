@@ -8,7 +8,7 @@ import sounddevice as sd
 
 from bmo.core.shared import CFG
 from bmo.paths import PROJECT_ROOT
-from bmo.log import get_log
+from bmo.log import get_log, once
 
 log = get_log("LED")
 
@@ -27,8 +27,8 @@ def resolve_device(key, inp=True):
         for i, d in enumerate(devs):
             if d.get(ck, 0) > 0 and low in d.get("name", "").lower():
                 return i
-    except Exception:
-        pass
+    except Exception as e:
+        once(get_log("SOUND"), f"Couldn't look for the {'microphone' if inp else 'speaker'}: {e}")
     return None
 
 
@@ -44,8 +44,8 @@ def best_sr(dev):
             sd.check_input_settings(device=dev, samplerate=r,
                                      channels=1, dtype="int16")
             return r
-        except Exception:
-            pass
+        except Exception as e:
+            get_log("SOUND").debug(f"The microphone can't do {r} Hz: {e}")
     return 44100
 
 
@@ -75,8 +75,8 @@ class SoundFX:
                                      stderr=subprocess.DEVNULL)
                 # Reap it when it ends; a forgotten Popen logs "subprocess is still running".
                 threading.Thread(target=p.wait, daemon=True).start()
-            except Exception:
-                pass
+            except Exception as e:
+                once(get_log("SOUND"), f"Couldn't play the {name} sound: {e}")
 
 
 class LEDController:
@@ -112,5 +112,5 @@ class LEDController:
         for led in self.leds.values():
             try:
                 led.off()
-            except Exception:
-                pass
+            except Exception as e:
+                log.debug(f"Turning a light off: {e}")

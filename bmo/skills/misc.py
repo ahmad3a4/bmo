@@ -11,6 +11,10 @@ try:
 except ImportError:
     HAS_FEEDPARSER = False
 
+from bmo.log import get_log
+
+log = get_log("SKILLS")
+
 try:
     import psutil
     HAS_PSUTIL = True
@@ -51,8 +55,8 @@ def web_search(query, max_results=3, news=False):
             for r in ddgs.news(query, safesearch="moderate", max_results=4) or []:
                 date = (r.get("date") or "")[:10]
                 parts.append(f"[{date}] {r.get('title', '')}: {(r.get('body') or '')[:250]}")
-        except Exception:
-            pass
+        except Exception as e:
+            log.warning(f"News search failed, searching the web instead: {e}")
     try:
         for r in ddgs.text(query, safesearch="moderate", max_results=max_results) or []:
             parts.append(f"{r.get('title', '')}: {(r.get('body') or '')[:300]}")
@@ -177,8 +181,8 @@ def get_bored_activity():
             who = "solo" if participants == 1 else f"{participants} people"
             return (f"Here's something to do: {activity}. "
                     f"It's a {atype} activity, best for {who}.")
-    except Exception:
-        pass
+    except Exception as e:
+        log.debug(f"No idea from the internet, using one of BMO's own: {e}")
     # Local fallback
     return random.choice(_BORED_FALLBACK)
 
@@ -248,8 +252,8 @@ def get_system_status():
         with open("/sys/class/thermal/thermal_zone0/temp") as f:
             temp = int(f.read().strip()) / 1000
         parts.append(f"CPU temperature {temp:.1f} degrees Celsius")
-    except:
-        pass
+    except (OSError, ValueError):
+        pass                            # not a Raspberry Pi
     # RAM
     if HAS_PSUTIL:
         mem = psutil.virtual_memory()

@@ -11,6 +11,7 @@ A background thread says each one when it is due.
 Every answer comes in English or in spoken Arabic (`lang="ar"`, or an Arabic label).
 """
 import datetime
+import os
 import re
 import threading
 import time
@@ -18,7 +19,7 @@ import time
 from bmo.arabic_speech import spoken_clock, spoken_day, spoken_duration
 from bmo.paths import (ALARMS_FILE as ALARM_FILE, REMINDERS_FILE as REMIND_FILE, TIMERS_FILE as TIMER_FILE)
 from bmo.storage import load_json, save_json
-from bmo.log import get_log
+from bmo.log import get_log, once
 
 log = get_log("ALARMS")
 
@@ -271,8 +272,8 @@ class AlarmManager:
             try:
                 if not r.get("done"):
                     out.append((r, datetime.datetime.fromisoformat(r["fire_at"])))
-            except (KeyError, TypeError, ValueError):
-                pass
+            except (KeyError, TypeError, ValueError) as e:
+                once(log, f"Skipping a damaged reminder in {os.path.basename(REMIND_FILE)}: {type(e).__name__}")
         return sorted(out, key=lambda x: x[1])
 
     def list_reminders(self, lang=None):
@@ -327,8 +328,8 @@ class AlarmManager:
         for t in _load(TIMER_FILE):
             try:
                 out.append((t, datetime.datetime.fromisoformat(t["ends"])))
-            except (KeyError, TypeError, ValueError):
-                pass
+            except (KeyError, TypeError, ValueError) as e:
+                once(log, f"Skipping a damaged timer in {os.path.basename(TIMER_FILE)}: {type(e).__name__}")
         return sorted(out, key=lambda x: x[1])
 
     def list_timers(self, lang=None):
@@ -419,20 +420,21 @@ class AlarmManager:
             for a in alarms:
                 keep.append(a)
                 try:
-                    once = bool(a.get("at"))
-                    alarm_time = datetime.datetime.fromisoformat(a["at"]) if once else self._today_at(a["time"], now)
-                except Exception:
+                    one_time = bool(a.get("at"))
+                    alarm_time = datetime.datetime.fromisoformat(a["at"]) if one_time else self._today_at(a["time"], now)
+                except Exception as e:
+                    once(log, f"Skipping a damaged alarm in {os.path.basename(ALARM_FILE)}: {type(e).__name__}")
                     continue
-                if now < alarm_time or (not once and a.get("last_fired") == today):
+                if now < alarm_time or (not one_time and a.get("last_fired") == today):
                     continue
                 changed = True
-                if once:
+                if one_time:
                     keep.pop()                # it has had its turn
                 else:
                     a["last_fired"] = today   # saved, so a restart doesn't ring it again
                 if now - alarm_time <= RING_LATE:
                     rings.append(a)
-                elif once:
+                elif one_time:
                     due.append(self._missed_line(a))
             if changed:
                 _save(ALARM_FILE, keep)
